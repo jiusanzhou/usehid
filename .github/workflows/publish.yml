@@ -39,6 +39,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
@@ -92,6 +95,7 @@ jobs:
         with:
           working-directory: usehid-python
           manylinux: auto
+          before-script-linux: yum install -y libX11-devel
           args: --release --out ../target/wheels
 
       - name: Build wheel (macOS and Windows)
@@ -158,6 +162,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev
       - name: Install Node build tools
         working-directory: usehid-node
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -370,6 +377,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24'
@@ -409,6 +419,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev
 
       - name: Build CLI
         run: cargo build --release -p usehid-cli --target ${{ matrix.target }}
