@@ -1,0 +1,21 @@
+[package]
+name = "usehid-node"
+version = "0.2.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Node.js bindings for useHID virtual HID device library"
+repository.workspace = true
+
+[lib]
+name = "usehid_node"
+crate-type = ["cdylib"]
+
+[dependencies]
+usehid = { path = "../usehid-core" }
+napi = { version = "2.16", features = ["napi8"] }
+napi-derive = "2.16"
+serde_json.workspace = true
+
+[build-dependencies]
+napi-build = "2"

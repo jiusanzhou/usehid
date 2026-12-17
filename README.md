@@ -27,6 +27,14 @@ agent.execute({"action": "key_press", "key": "enter"})
 - ⌨️ **Virtual Keyboard** — Type text, press keys, key combinations
 - 🎮 **Virtual Gamepad** — Joysticks, buttons, triggers
 - 📸 **Screenshot** — Capture full screen or regions as PNG
+- 🔍 **Image Matching** — Grayscale NCC with multi-scale, masks, NMS, and logical coordinates
+- ⏱️ **Deterministic Waits** — Synchronous window, element, and image polling with stable timeouts
+- ✅ **Pure Validation** — Statically validate any Agent request without input, capture, enumeration, or sleeps
+- 🧭 **Runtime Capabilities & Preflight** — Discover backends, permissions, and current targets before acting
+- 👁️ **Scoped State Snapshots** — Observe displays, windows, cursor, bounded accessibility trees, and budgeted capture
+- 🧾 **Reliable Actions** — Preconditions, submission/verification/cleanup receipts, cooperative cancellation, and busy protection
+- 🖥️ **Multi-display Geometry** — Opaque display IDs, negative origins, DPI-aware capture metadata
+- 🪟 **Window Management** — List, focus, minimize, maximize, move, resize, and close native windows
 - 🌳 **UI Tree / Accessibility** — Read the OS accessibility tree (elements, roles, bounds)
 - 🤖 **Agent-Ready API** — Simple JSON interface for LLM agents
 - 🦀 **Pure Rust Core** — Safe, fast, zero-copy where possible
@@ -69,6 +77,33 @@ agent.execute({"action": "type", "text": "Hello, World!"})
 agent.execute({"action": "key_press", "key": "enter"})
 agent.execute({"action": "key_combo", "modifiers": ["ctrl", "shift"], "key": "s"})
 ```
+
+### State + Action Engine
+
+Use the same synchronous JSON API to inspect readiness, observe state, and execute with explicit preconditions and receipts:
+
+```python
+capabilities = agent.execute({"action": "capabilities"})
+preflight = agent.execute({
+    "action": "preflight",
+    "request": {"action": "window_move", "id": "42", "x": 160, "y": 140},
+})
+observed = agent.execute({
+    "action": "observe",
+    "scope": {"displays": True, "windows": True, "cursor": True},
+})
+acted = agent.execute({
+    "action": "act",
+    "action_id": "move-fixture-1",
+    "request": {"action": "window_move", "id": "42", "x": 160, "y": 140},
+    "preconditions": {"state_version": observed["snapshot"]["state_version"]},
+    "verify": {"window": {"id": "42", "exists": True}},
+})
+# From another thread/handle while the act is active:
+cancelled = agent.execute({"action": "cancel", "action_id": "move-fixture-1"})
+```
+
+Snapshots are independently queried, not an atomic view of the desktop. `state_version` is scoped to one `AgentHID` instance. Action receipts distinguish backend submission from target verification; `emitted` or `submitted` does not prove the application processed the input. Cancellation and the nonblocking mutation gate are process-local and cooperative. See [the Agent API specification](docs/AGENT_API_SPEC.md) for capture budgets, accessibility limits, verification, cleanup, and binding-specific cancellation boundaries.
 
 ### Direct Functions (Python)
 
@@ -122,8 +157,9 @@ keyboard.combo(["cmd"], "s")  # Cmd+S to save
 
 | Action | Parameters | Returns | Description |
 |--------|------------|---------|-------------|
-| `screenshot` | — | `data` (base64 PNG) | Capture the full screen |
-| `screenshot_region` | `x`, `y`, `width`, `height` | `data` (base64 PNG) | Capture a screen region |
+| `display_list` | — | `displays` | Enumerate displays with global logical bounds |
+| `screenshot` | `display`? | `data` (base64 PNG), `capture` | Capture the default screen or selected display |
+| `screenshot_region` | `x`, `y`, `width`, `height` | `data` (base64 PNG), `capture` | Capture a global logical screen region |
 
 **Usage:**
 ```python
@@ -135,7 +171,38 @@ png_base64 = result["data"]
 result = agent.execute({"action": "screenshot_region", "x": 100, "y": 100, "width": 400, "height": 300})
 ```
 
-**Platform backends:** macOS (CGWindowListCreateImage), Linux (ImageMagick `import`), Windows (GDI BitBlt)
+**Platform backends:** macOS (CGDisplayCreateImage / CGWindowListCreateImage), Linux (ImageMagick `import`), Windows (DPI-aware GDI BitBlt). `capture` records the actual display ID, logical bounds, and PNG pixel dimensions; default capture behavior remains primary display on macOS/Windows and the X11 root desktop on Linux.
+
+### Image Matching and Window Management
+
+| Action | Parameters | Returns | Description |
+|--------|------------|---------|-------------|
+| `find_image` | `template`, `threshold`?, `region`? or `display`?, `scales`?, `mask`?, `max_matches`?, `nms_threshold`?, `diagnostics`? | `found`, best-match fields, `matches`?, `capture`, `diagnostics`? | Match a Base64 PNG template in a screenshot |
+| `window_list` | — | `windows` | Enumerate native windows |
+| `window_focus` / `window_minimize` / `window_maximize` / `window_close` | `id` or `title` | — | Modify the selected window |
+| `window_move` | `id` or `title`, `x`, `y` | — | Move the selected window |
+| `window_resize` | `id` or `title`, `width`, `height` | — | Resize the selected window |
+
+Template matching uses normalized grayscale NCC with optional bilinear scales, independent binary masks, multi-result NMS, diagnostics, and bounded resource use. Defaults remain single-scale and best-only; rotation and feature-point recognition are not provided. Results use logical screen coordinates, including Retina scaling and region offsets. Window titles are exact matches; ambiguous titles must be replaced with a native window `id`. Linux window management supports X11/XWayland only. See [the Agent API specification](docs/AGENT_API_SPEC.md) for the complete contract and limits.
+
+### Validation and Deterministic Waits
+
+| Action | Parameters | Returns | Description |
+|--------|------------|---------|-------------|
+| `validate` | `request` | `valid` | Parse and statically prepare a nested request without desktop side effects |
+| `wait_for_window` | `id` or `title`, timing? | one-element `windows` | Wait for a unique native window |
+| `wait_for_element` | `role`?, `title`?, timing? | `elements` | Wait for any matching accessibility element |
+| `wait_for_image` | image matching parameters, timing? | image match fields | Recapture and match until the image appears |
+
+```python
+# Pure preflight: does not move the pointer or click.
+result = agent.execute({"action": "validate", "request": {"action": "click", "x": 100, "y": 200}})
+
+# Read-only synchronous polling; default timeout=5000ms and poll=100ms.
+result = agent.execute({"action": "wait_for_window", "title": "Editor", "timeout_ms": 3000, "diagnostics": True})
+```
+
+Timeouts return `success:false` and `error:"timeout"`; backend, permission, and ambiguous-window errors return immediately. Wait diagnostics contain `attempts` and `elapsed_ms`. Validation shares normal execution's parsing and static checks but never creates devices, reads the desktop, captures images, or sleeps.
 
 ### Accessibility / UI Tree
 
@@ -274,6 +341,8 @@ agent.execute({"action": "failsafe_enable"})
 > - macOS: Requires code signing with `com.apple.developer.hid.virtual.device` entitlement
 > - Windows: Requires [ViGEmBus](https://github.com/ViGEm/ViGEmBus) driver
 
+Template matching is available on all three desktop platforms. Native window management uses CGWindow + Accessibility on macOS, Win32 on Windows, and X11/XWayland on Linux; native Wayland window control is not currently supported. Node and Go currently expose the synchronous `AgentHID` JSON API rather than every direct device wrapper available in Rust and Python.
+
 ### macOS Permissions
 
 useHID requires **Accessibility** permissions for HID control and UI tree access:
@@ -281,12 +350,12 @@ useHID requires **Accessibility** permissions for HID control and UI tree access
 1. Go to **System Settings → Privacy & Security → Accessibility**
 2. Add your terminal app or the application using useHID
 
-> Screenshot capture works without Accessibility permissions.
-> UI Tree / Accessibility features require the permission to read element attributes.
+> Screenshot capture requires **Screen Recording** permission on modern macOS.
+> UI Tree / Accessibility and window modification features require Accessibility permission.
 
 ### Windows
 
-No special permissions required. Uses Win32 `SendInput` API for mouse and keyboard.
+Mouse and keyboard use Win32 `SendInput`. Windows security boundaries still apply: controlling elevated applications may require matching privileges, and UI Automation or window operations can be denied by the target application or system policy.
 
 ---
 
@@ -296,7 +365,7 @@ No special permissions required. Uses Win32 `SendInput` API for mouse and keyboa
 
 ```toml
 [dependencies]
-usehid = "0.1"
+usehid = "0.2"
 ```
 
 ### Python
@@ -313,17 +382,32 @@ npm install usehid
 
 ### Go
 
+The Go binding uses CGO and requires the Rust `usehid-ffi` static library at build time. From a source checkout:
+
 ```bash
-go get go.zoe.im/usehid@latest
+cargo build --release -p usehid-ffi
+cd usehid-go
+CGO_LDFLAGS="-L../target/release" go test ./...
 ```
 
-```go
-import usehid "go.zoe.im/usehid"
-```
+See [the Go binding documentation](usehid-go/README.md) for importing the module, platform link flags, and library discovery in downstream projects.
 
 ---
 
 ## 🧪 Examples
+
+### Practical Desktop Applications
+
+Three focused tools solve everyday desktop problems: save and restore a multi-window work layout, rescue windows lost after a display disconnect, and create a local PNG + geometry manifest for desktop bug reports. Window-changing operations are dry-run by default and require explicit native IDs plus `--execute`.
+
+```bash
+cargo run -p usehid --example workspace_layout -- list
+cargo run -p usehid --example rescue_windows -- list
+cargo run -p usehid --example capture_evidence -- \
+  --region 0 0 640 480 --output-dir desktop-evidence
+```
+
+See [the practical example guide](usehid-core/examples/README.md) for save/restore commands, display selection, failure semantics, and privacy boundaries.
 
 ### Open Chrome and Browse (Agent Test)
 
@@ -389,6 +473,7 @@ usehid/
 │   └── examples/
 ├── usehid-python/            # Python bindings (PyO3)
 ├── usehid-node/              # Node.js bindings (napi-rs)
+├── usehid-ffi/               # Versioned C ABI for native consumers
 └── usehid-go/                # Go bindings (CGO)
 ```
 
@@ -488,8 +573,8 @@ See [skills/usehid/SKILL.md](skills/usehid/SKILL.md) for full documentation.
 | **Zero C Dependencies** | ✅ (macOS/Windows) | ❌ | ❌ (libxdo) | ❌ | ❌ (CGO) |
 | **Screenshot** | ✅ | ✅ | ❌ | ✅ | ✅ |
 | **UI Tree / Accessibility** | ✅ | ❌ | ❌ | ❌ | ❌ |
-| **Image Recognition** | ❌ | ✅ | ❌ | ❌ | ✅ (OpenCV) |
-| **Window Control** | ❌ | ✅ (Win) | ❌ | ❌ | ✅ |
+| **Image Recognition** | ✅ (multi-scale + masks) | ✅ | ❌ | ❌ | ✅ (OpenCV) |
+| **Window Control** | ✅ | ✅ (Win) | ❌ | ❌ | ✅ |
 
 ### Key Advantages
 

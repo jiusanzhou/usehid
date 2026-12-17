@@ -4,11 +4,12 @@ members = [
     "usehid-core",
     "usehid-cli",
     "usehid-python",
-    # "usehid-node",  # TODO: napi-rs binding
+    "usehid-node",
+    "usehid-ffi",
 ]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 authors = ["Zoe <zoe@zoe.im>"]
 license = "MIT"

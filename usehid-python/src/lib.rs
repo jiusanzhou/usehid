@@ -1,54 +1,49 @@
 //! Python bindings for useHID
 
-use pyo3::prelude::*;
+use ::usehid as usehid_crate;
 use pyo3::exceptions::PyRuntimeError;
-use usehid as usehid_crate;
+use pyo3::prelude::*;
 use usehid_crate::{
-    AgentHID as CoreAgentHID,
-    Device,
-    Keyboard as CoreKeyboard,
-    Key,
-    Modifiers,
-    Mouse as CoreMouse,
-    MouseButton,
-    Gamepad as CoreGamepad,
-    GamepadButton,
+    AgentHID as CoreAgentHID, Device, Gamepad as CoreGamepad, GamepadButton, Key,
+    Keyboard as CoreKeyboard, Modifiers, Mouse as CoreMouse, MouseButton,
 };
 
 /// Get the screen size (width, height)
 #[pyfunction]
 fn size() -> PyResult<(u32, u32)> {
-    let s = usehid_crate::size()
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let s = usehid_crate::size().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     Ok((s.width, s.height))
 }
 
 /// Get the current mouse position (x, y)
 #[pyfunction]
 fn position() -> PyResult<(i32, i32)> {
-    let p = usehid_crate::position()
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let p = usehid_crate::position().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     Ok((p.x, p.y))
 }
 
 /// Move mouse to absolute coordinates
 #[pyfunction]
 fn move_to(x: i32, y: i32) -> PyResult<()> {
-    usehid_crate::move_to(x, y)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    usehid_crate::move_to(x, y).map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
 /// Take a full screenshot, returns PNG bytes
 #[pyfunction]
 fn screenshot(py: Python<'_>) -> PyResult<Py<pyo3::types::PyBytes>> {
-    let bytes = usehid_crate::screenshot()
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let bytes = usehid_crate::screenshot().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     Ok(pyo3::types::PyBytes::new(py, &bytes).unbind())
 }
 
 /// Take a screenshot of a region, returns PNG bytes
 #[pyfunction]
-fn screenshot_region(py: Python<'_>, x: i32, y: i32, width: u32, height: u32) -> PyResult<Py<pyo3::types::PyBytes>> {
+fn screenshot_region(
+    py: Python<'_>,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+) -> PyResult<Py<pyo3::types::PyBytes>> {
     let bytes = usehid_crate::screenshot_region(x, y, width, height)
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     Ok(pyo3::types::PyBytes::new(py, &bytes).unbind())
@@ -57,14 +52,19 @@ fn screenshot_region(py: Python<'_>, x: i32, y: i32, width: u32, height: u32) ->
 /// Get the accessibility UI tree
 #[pyfunction]
 #[pyo3(signature = (depth=None, app=None))]
-fn get_ui_tree(py: Python<'_>, depth: Option<u32>, app: Option<&str>) -> PyResult<Py<pyo3::types::PyDict>> {
+fn get_ui_tree(
+    py: Python<'_>,
+    depth: Option<u32>,
+    app: Option<&str>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
     let tree = usehid_crate::get_ui_tree(depth, app)
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    let json_str = serde_json::to_string(&tree)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let json_str =
+        serde_json::to_string(&tree).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let json_mod = pyo3::types::PyModule::import(py, "json")?;
     let dict = json_mod.call_method1("loads", (json_str,))?;
-    Ok(dict.downcast::<pyo3::types::PyDict>()
+    Ok(dict
+        .downcast::<pyo3::types::PyDict>()
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
         .clone()
         .unbind())
@@ -76,8 +76,8 @@ fn get_ui_tree(py: Python<'_>, depth: Option<u32>, app: Option<&str>) -> PyResul
 fn find_ui_element(py: Python<'_>, role: Option<&str>, title: Option<&str>) -> PyResult<PyObject> {
     let elements = usehid_crate::find_ui_element(role, title)
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-    let json_str = serde_json::to_string(&elements)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let json_str =
+        serde_json::to_string(&elements).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let json_mod = pyo3::types::PyModule::import(py, "json")?;
     let list = json_mod.call_method1("loads", (json_str,))?;
     Ok(list.unbind())
@@ -98,65 +98,76 @@ impl Mouse {
             Some(n) => CoreMouse::with_name(n),
             None => CoreMouse::new(),
         };
-        mouse.create().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        mouse
+            .create()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner: mouse })
     }
-    
+
     /// Move mouse by relative offset
     fn move_by(&mut self, dx: i32, dy: i32) -> PyResult<()> {
-        self.inner.move_by(dx, dy)
+        self.inner
+            .move_by(dx, dy)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Drag mouse by relative offset (press, move, release)
     #[pyo3(signature = (dx, dy, button="left"))]
     fn drag(&mut self, dx: i32, dy: i32, button: &str) -> PyResult<()> {
         let btn = parse_mouse_button(button);
-        self.inner.press(btn)
+        self.inner
+            .press(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        self.inner.move_by(dx, dy)
+        self.inner
+            .move_by(dx, dy)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         std::thread::sleep(std::time::Duration::from_millis(10));
-        self.inner.release(btn)
+        self.inner
+            .release(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Click mouse button
     #[pyo3(signature = (button="left"))]
     fn click(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_mouse_button(button);
-        self.inner.click(btn)
+        self.inner
+            .click(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Double click mouse button
     #[pyo3(signature = (button="left"))]
     fn double_click(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_mouse_button(button);
-        self.inner.double_click(btn)
+        self.inner
+            .double_click(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Press mouse button
     #[pyo3(signature = (button="left"))]
     fn press(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_mouse_button(button);
-        self.inner.press(btn)
+        self.inner
+            .press(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Release mouse button
     #[pyo3(signature = (button="left"))]
     fn release(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_mouse_button(button);
-        self.inner.release(btn)
+        self.inner
+            .release(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Scroll wheel
     fn scroll(&mut self, delta: i8) -> PyResult<()> {
-        self.inner.scroll(delta)
+        self.inner
+            .scroll(delta)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
@@ -184,24 +195,27 @@ impl Keyboard {
             Some(n) => CoreKeyboard::with_name(n),
             None => CoreKeyboard::new(),
         };
-        keyboard.create().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        keyboard
+            .create()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner: keyboard })
     }
-    
+
     /// Type a string
     fn type_text(&mut self, text: &str) -> PyResult<()> {
-        self.inner.type_text(text)
+        self.inner
+            .type_text(text)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Press a key
     fn press(&mut self, key: &str) -> PyResult<()> {
-        let k = Key::from_str(key)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        self.inner.tap(k)
+        let k = Key::from_str(key).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        self.inner
+            .tap(k)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Press key combination (e.g., combo(["ctrl"], "c"))
     fn combo(&mut self, modifiers: Vec<String>, key: &str) -> PyResult<()> {
         let mut mods = Modifiers::empty();
@@ -214,15 +228,16 @@ impl Keyboard {
                 _ => {}
             }
         }
-        let k = Key::from_str(key)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        self.inner.press_combo(mods, k)
+        let k = Key::from_str(key).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        self.inner
+            .press_combo(mods, k)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Release all keys
     fn release_all(&mut self) -> PyResult<()> {
-        self.inner.release_all()
+        self.inner
+            .release_all()
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
@@ -242,54 +257,64 @@ impl Gamepad {
             Some(n) => CoreGamepad::with_name(n),
             None => CoreGamepad::new(),
         };
-        gamepad.create().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        gamepad
+            .create()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner: gamepad })
     }
-    
+
     /// Press button
     fn press(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_gamepad_button(button)?;
-        self.inner.press(btn)
+        self.inner
+            .press(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Release button
     fn release(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_gamepad_button(button)?;
-        self.inner.release(btn)
+        self.inner
+            .release(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Tap button (press and release)
     fn tap(&mut self, button: &str) -> PyResult<()> {
         let btn = parse_gamepad_button(button)?;
-        self.inner.tap(btn)
+        self.inner
+            .tap(btn)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Set left stick position (0-255, 128 = center)
     fn left_stick(&mut self, x: u8, y: u8) -> PyResult<()> {
-        self.inner.set_left_stick(x, y)
+        self.inner
+            .set_left_stick(x, y)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Set right stick position (0-255, 128 = center)
     fn right_stick(&mut self, x: u8, y: u8) -> PyResult<()> {
-        self.inner.set_right_stick(x, y)
+        self.inner
+            .set_right_stick(x, y)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Set triggers (0-255)
     fn triggers(&mut self, left: u8, right: u8) -> PyResult<()> {
-        self.inner.set_left_trigger(left)
+        self.inner
+            .set_left_trigger(left)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        self.inner.set_right_trigger(right)
+        self.inner
+            .set_right_trigger(right)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
-    
+
     /// Reset all to default
     fn reset(&mut self) -> PyResult<()> {
-        self.inner.reset()
+        self.inner
+            .reset()
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
@@ -330,37 +355,41 @@ impl AgentHID {
             inner: CoreAgentHID::new(),
         }
     }
-    
+
     /// Execute an action from dict/JSON
-    fn execute(&mut self, py: Python<'_>, action: &Bound<'_, pyo3::types::PyDict>) -> PyResult<Py<pyo3::types::PyDict>> {
+    fn execute(
+        &mut self,
+        py: Python<'_>,
+        action: &Bound<'_, pyo3::types::PyDict>,
+    ) -> PyResult<Py<pyo3::types::PyDict>> {
         let json = pyo3::types::PyModule::import(py, "json")?
             .call_method1("dumps", (action,))?
             .extract::<String>()?;
 
-        let result = self.inner.execute_json(&json);
+        let result = py.allow_threads(|| self.inner.execute_json(&json));
 
         // Serialize via JSON to capture all fields (data, tree, elements, etc.)
-        let result_json = serde_json::to_string(&result)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let result_json =
+            serde_json::to_string(&result).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         let json_mod = pyo3::types::PyModule::import(py, "json")?;
         let dict = json_mod.call_method1("loads", (result_json,))?;
-        Ok(dict.downcast::<pyo3::types::PyDict>()
+        Ok(dict
+            .downcast::<pyo3::types::PyDict>()
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
             .clone()
             .unbind())
     }
 
     /// Execute action from JSON string
-    fn execute_json(&mut self, json: &str) -> PyResult<String> {
-        let result = self.inner.execute_json(json);
-        serde_json::to_string(&result)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    fn execute_json(&mut self, py: Python<'_>, json: &str) -> PyResult<String> {
+        let result = py.allow_threads(|| self.inner.execute_json(json));
+        serde_json::to_string(&result).map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 }
 
 /// Python module
 #[pymodule]
-fn usehid_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn usehid(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Mouse>()?;
     m.add_class::<Keyboard>()?;
     m.add_class::<Gamepad>()?;

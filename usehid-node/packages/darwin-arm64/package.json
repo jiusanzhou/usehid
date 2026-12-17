@@ -1,0 +1,19 @@
+{
+  "name": "usehid-darwin-arm64",
+  "version": "0.2.0",
+  "description": "useHID Agent v1 native binding for macOS arm64",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "*.node"
+  ],
+  "os": ["darwin"],
+  "cpu": ["arm64"],
+  "engines": { "node": ">=16" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jiusanzhou/usehid",
+    "directory": "usehid-node/packages/darwin-arm64"
+  },
+  "license": "MIT"
+}

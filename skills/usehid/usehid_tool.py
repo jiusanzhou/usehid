@@ -1,57 +1,83 @@
 #!/usr/bin/env python3
-"""
-useHID Tool for OpenClaw
+"""Execute one useHID Agent request, or a sequential JSON-array batch.
 
-Usage:
-    python usehid_tool.py '{"action": "mouse_click", "button": "left"}'
-    python usehid_tool.py '{"action": "type", "text": "Hello"}'
+One process owns one AgentHID session. State versions and active action IDs must
+not be carried into a later invocation.
 """
 
-import sys
 import json
+import sys
+
+
+def emit(payload, exit_code=0):
+    print(json.dumps(payload, ensure_ascii=False))
+    return exit_code
+
 
 def main():
-    if len(sys.argv) < 2:
-        print(json.dumps({"error": "No action provided", "usage": "python usehid_tool.py '{\"action\": \"...\"}'"}, indent=2))
-        sys.exit(1)
-    
+    if len(sys.argv) != 2:
+        return emit(
+            {
+                "success": False,
+                "error": "invalid_params",
+                "message": "Pass exactly one JSON object or a non-empty JSON array of objects.",
+            },
+            2,
+        )
+
     try:
-        action = json.loads(sys.argv[1])
-    except json.JSONDecodeError as e:
-        print(json.dumps({"error": f"Invalid JSON: {e}"}))
-        sys.exit(1)
-    
+        request = json.loads(sys.argv[1])
+    except json.JSONDecodeError as error:
+        return emit(
+            {"success": False, "error": "invalid_json", "message": str(error)}, 2
+        )
+
+    is_batch = isinstance(request, list)
+    requests = request if is_batch else [request]
+    if not requests or any(not isinstance(item, dict) for item in requests):
+        return emit(
+            {
+                "success": False,
+                "error": "invalid_params",
+                "message": "Expected a JSON object or a non-empty JSON array of objects.",
+            },
+            2,
+        )
+
     try:
         from usehid import AgentHID
-        agent = AgentHID()
-        result = agent.execute(action)
-        print(json.dumps({"success": True, "result": result}))
-    except ImportError:
-        # Fallback: try to use the Rust binary directly via subprocess
-        import subprocess
-        import os
-        
-        # Try to find usehid-core example
-        usehid_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        agent_bin = os.path.join(usehid_dir, "target", "release", "examples", "agent")
-        
-        if os.path.exists(agent_bin):
-            result = subprocess.run(
-                [agent_bin],
-                input=json.dumps(action),
-                capture_output=True,
-                text=True
-            )
-            print(json.dumps({"success": result.returncode == 0, "output": result.stdout, "error": result.stderr}))
-        else:
-            print(json.dumps({
-                "error": "usehid not installed",
-                "install": "cd usehid-python && pip install maturin && maturin develop --release"
-            }))
-            sys.exit(1)
-    except Exception as e:
-        print(json.dumps({"error": str(e)}))
-        sys.exit(1)
+    except ImportError as error:
+        return emit(
+            {
+                "success": False,
+                "error": "installation_or_native_backend_unavailable",
+                "message": str(error),
+                "install": "python -m pip install --upgrade usehid",
+            },
+            2,
+        )
+
+    agent = AgentHID()
+    results = []
+    for item in requests:
+        result = agent.execute(item)
+        results.append(result)
+        if result.get("success") is not True:
+            break
+
+    succeeded = len(results) == len(requests) and all(
+        result.get("success") is True for result in results
+    )
+    if is_batch:
+        return emit(
+            {"success": succeeded, "completed": len(results), "results": results},
+            0 if succeeded else 1,
+        )
+    return emit(results[0], 0 if succeeded else 1)
+
 
 if __name__ == "__main__":
-    main()
+    try:
+        sys.exit(main())
+    except Exception as error:
+        sys.exit(emit({"success": False, "error": "execution_exception", "message": str(error)}, 1))

@@ -65,10 +65,18 @@ impl Tween {
                 }
             }
             Tween::EaseInExpo => {
-                if t == 0.0 { 0.0 } else { (2.0_f64).powf(10.0 * t - 10.0) }
+                if t == 0.0 {
+                    0.0
+                } else {
+                    (2.0_f64).powf(10.0 * t - 10.0)
+                }
             }
             Tween::EaseOutExpo => {
-                if t == 1.0 { 1.0 } else { 1.0 - (2.0_f64).powf(-10.0 * t) }
+                if t == 1.0 {
+                    1.0
+                } else {
+                    1.0 - (2.0_f64).powf(-10.0 * t)
+                }
             }
             Tween::EaseOutElastic => {
                 if t == 0.0 {
@@ -98,10 +106,13 @@ impl Tween {
             }
         }
     }
+}
 
-    /// Parse tween from string
-    pub fn from_str(s: &str) -> Option<Self> {
-        Some(match s.to_lowercase().as_str() {
+impl std::str::FromStr for Tween {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.to_lowercase().as_str() {
             "linear" => Tween::Linear,
             "ease_in" | "easein" => Tween::EaseIn,
             "ease_out" | "easeout" => Tween::EaseOut,
@@ -116,8 +127,16 @@ impl Tween {
             "ease_out_expo" | "easeoutexpo" => Tween::EaseOutExpo,
             "ease_out_elastic" | "easeoutelastic" => Tween::EaseOutElastic,
             "ease_out_bounce" | "easeoutbounce" => Tween::EaseOutBounce,
-            _ => return None,
+            _ => return Err(()),
         })
+    }
+}
+
+impl Tween {
+    /// Parse tween from string.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        <Self as std::str::FromStr>::from_str(s).ok()
     }
 }
 
@@ -133,8 +152,22 @@ pub struct TweenAnimation {
 
 impl TweenAnimation {
     /// Create a new tween animation
-    pub fn new(start_x: f64, start_y: f64, end_x: f64, end_y: f64, duration_ms: u64, tween: Tween) -> Self {
-        Self { start_x, start_y, end_x, end_y, duration_ms, tween }
+    pub fn new(
+        start_x: f64,
+        start_y: f64,
+        end_x: f64,
+        end_y: f64,
+        duration_ms: u64,
+        tween: Tween,
+    ) -> Self {
+        Self {
+            start_x,
+            start_y,
+            end_x,
+            end_y,
+            duration_ms,
+            tween,
+        }
     }
 
     /// Get position at time t (0.0 to 1.0)
@@ -149,7 +182,7 @@ impl TweenAnimation {
     pub fn generate_positions(&self, fps: u32) -> Vec<(i32, i32)> {
         let frame_count = ((self.duration_ms as f64 / 1000.0) * fps as f64).ceil() as usize;
         let frame_count = frame_count.max(1);
-        
+
         let mut positions = Vec::with_capacity(frame_count);
         for i in 0..=frame_count {
             let t = i as f64 / frame_count as f64;

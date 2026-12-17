@@ -1,0 +1,20 @@
+{
+  "name": "usehid-linux-x64-gnu",
+  "version": "0.2.0",
+  "description": "useHID Agent v1 native binding for Linux x64 glibc",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "*.node"
+  ],
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["glibc"],
+  "engines": { "node": ">=16" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jiusanzhou/usehid",
+    "directory": "usehid-node/packages/linux-x64-gnu"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,17 @@
+[package]
+name = "usehid-ffi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Versioned C ABI for the useHID Agent v1 JSON API"
+repository.workspace = true
+
+[lib]
+name = "usehid_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+usehid = { path = "../usehid-core" }
+serde.workspace = true
+serde_json.workspace = true

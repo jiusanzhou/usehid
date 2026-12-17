@@ -41,7 +41,7 @@ impl Gamepad {
     pub fn new() -> Self {
         Self::with_name("useHID Virtual Gamepad")
     }
-    
+
     /// Create a new virtual gamepad with custom name
     pub fn with_name(name: &str) -> Self {
         let mut gamepad = Self {
@@ -56,54 +56,55 @@ impl Gamepad {
         gamepad.report.right_y = 128;
         gamepad
     }
-    
+
     /// Press button(s)
     pub fn press(&mut self, button: GamepadButton) -> Result<()> {
         self.report.buttons |= button.bits();
         self.send_report()
     }
-    
+
     /// Release button(s)
     pub fn release(&mut self, button: GamepadButton) -> Result<()> {
         self.report.buttons &= !button.bits();
         self.send_report()
     }
-    
+
     /// Tap button (press and release)
     pub fn tap(&mut self, button: GamepadButton) -> Result<()> {
         self.press(button)?;
         std::thread::sleep(std::time::Duration::from_millis(50));
         self.release(button)
     }
-    
+
     /// Set left stick position (0-255, 128 = center)
     pub fn set_left_stick(&mut self, x: u8, y: u8) -> Result<()> {
         self.report.left_x = x;
         self.report.left_y = y;
         self.send_report()
     }
-    
+
     /// Set right stick position (0-255, 128 = center)
     pub fn set_right_stick(&mut self, x: u8, y: u8) -> Result<()> {
         self.report.right_x = x;
         self.report.right_y = y;
         self.send_report()
     }
-    
+
     /// Set left trigger (0-255)
     pub fn set_left_trigger(&mut self, value: u8) -> Result<()> {
         self.report.left_trigger = value;
         self.send_report()
     }
-    
+
     /// Set right trigger (0-255)
     pub fn set_right_trigger(&mut self, value: u8) -> Result<()> {
         self.report.right_trigger = value;
         self.send_report()
     }
-    
+
     /// Reset all to default (center sticks, no buttons)
     pub fn reset(&mut self) -> Result<()> {
+        let previous = self.report;
         self.report.buttons = 0;
         self.report.left_x = 128;
         self.report.left_y = 128;
@@ -111,12 +112,14 @@ impl Gamepad {
         self.report.right_y = 128;
         self.report.left_trigger = 0;
         self.report.right_trigger = 0;
-        self.send_report()
+        self.send_report().inspect_err(|_| self.report = previous)
     }
-    
+
     fn send_report(&self) -> Result<()> {
         if let Some(backend) = &self.backend {
-            backend.send_report(self.report.as_bytes())
+            let result = backend.send_report(self.report.as_bytes());
+            crate::engine::record_hid_submission(&result);
+            result
         } else {
             Err(Error::DeviceNotCreated)
         }
@@ -134,20 +137,25 @@ impl Device for Gamepad {
         if self.backend.is_some() {
             return Err(Error::DeviceAlreadyExists);
         }
-        
+
         let backend = crate::platform::create_gamepad_backend(&self.name)?;
         self.backend = Some(backend);
         Ok(())
     }
-    
+
     fn destroy(&mut self) -> Result<()> {
-        if let Some(backend) = self.backend.take() {
-            backend.destroy()
-        } else {
-            Err(Error::DeviceNotCreated)
+        if self.backend.is_none() {
+            return Err(Error::DeviceNotCreated);
         }
+        let reset = self.reset();
+        let destroy = self
+            .backend
+            .take()
+            .expect("backend checked above")
+            .destroy();
+        reset.and(destroy)
     }
-    
+
     fn is_created(&self) -> bool {
         self.backend.is_some()
     }

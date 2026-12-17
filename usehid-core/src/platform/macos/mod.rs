@@ -5,10 +5,10 @@
 
 use super::HidBackend;
 use crate::error::{Error, Result};
-use crate::hid::{KEYBOARD_REPORT_DESCRIPTOR, MOUSE_REPORT_DESCRIPTOR, GAMEPAD_REPORT_DESCRIPTOR};
+use crate::hid::{GAMEPAD_REPORT_DESCRIPTOR, KEYBOARD_REPORT_DESCRIPTOR, MOUSE_REPORT_DESCRIPTOR};
 use std::ffi::CString;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 mod cgevent;
 use cgevent::*;
@@ -20,19 +20,19 @@ extern "C" {
         allocator: *const std::ffi::c_void,
         properties: *const std::ffi::c_void,
     ) -> *mut std::ffi::c_void;
-    
+
     fn IOHIDUserDeviceScheduleWithRunLoop(
         device: *mut std::ffi::c_void,
         runLoop: *const std::ffi::c_void,
         runLoopMode: *const std::ffi::c_void,
     );
-    
+
     fn IOHIDUserDeviceHandleReport(
         device: *mut std::ffi::c_void,
         report: *const u8,
         reportLength: usize,
     ) -> i32;
-    
+
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
@@ -40,38 +40,38 @@ extern "C" {
 extern "C" {
     fn CFRunLoopGetCurrent() -> *const std::ffi::c_void;
     static kCFRunLoopDefaultMode: *const std::ffi::c_void;
-    
+
     fn CFDictionaryCreateMutable(
         allocator: *const std::ffi::c_void,
         capacity: isize,
         keyCallBacks: *const std::ffi::c_void,
         valueCallBacks: *const std::ffi::c_void,
     ) -> *mut std::ffi::c_void;
-    
+
     fn CFDictionarySetValue(
         dict: *mut std::ffi::c_void,
         key: *const std::ffi::c_void,
         value: *const std::ffi::c_void,
     );
-    
+
     fn CFStringCreateWithCString(
         allocator: *const std::ffi::c_void,
         cStr: *const i8,
         encoding: u32,
     ) -> *const std::ffi::c_void;
-    
+
     fn CFDataCreate(
         allocator: *const std::ffi::c_void,
         bytes: *const u8,
         length: isize,
     ) -> *const std::ffi::c_void;
-    
+
     fn CFNumberCreate(
         allocator: *const std::ffi::c_void,
         theType: isize,
         valuePtr: *const std::ffi::c_void,
     ) -> *const std::ffi::c_void;
-    
+
     static kCFTypeDictionaryKeyCallBacks: *const std::ffi::c_void;
     static kCFTypeDictionaryValueCallBacks: *const std::ffi::c_void;
 }
@@ -97,15 +97,17 @@ impl MacOSHidBackend {
                 kCFTypeDictionaryKeyCallBacks,
                 kCFTypeDictionaryValueCallBacks,
             );
-            
+
             if dict.is_null() {
-                return Err(Error::CreateFailed("Failed to create properties dictionary".into()));
+                return Err(Error::CreateFailed(
+                    "Failed to create properties dictionary".into(),
+                ));
             }
-            
+
             // Set product name
             let name_key = CFStringCreateWithCString(
                 std::ptr::null(),
-                b"Product\0".as_ptr() as *const i8,
+                c"Product".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
             let name_cstring = CString::new(name).unwrap();
@@ -115,11 +117,13 @@ impl MacOSHidBackend {
                 K_CF_STRING_ENCODING_UTF8,
             );
             CFDictionarySetValue(dict, name_key, name_val);
-            
+            CFRelease(name_key);
+            CFRelease(name_val);
+
             // Set vendor ID
             let vendor_key = CFStringCreateWithCString(
                 std::ptr::null(),
-                b"VendorID\0".as_ptr() as *const i8,
+                c"VendorID".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
             let vendor_val = CFNumberCreate(
@@ -128,11 +132,13 @@ impl MacOSHidBackend {
                 &vendor_id as *const u32 as *const std::ffi::c_void,
             );
             CFDictionarySetValue(dict, vendor_key, vendor_val);
-            
+            CFRelease(vendor_key);
+            CFRelease(vendor_val);
+
             // Set product ID
             let product_key = CFStringCreateWithCString(
                 std::ptr::null(),
-                b"ProductID\0".as_ptr() as *const i8,
+                c"ProductID".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
             let product_val = CFNumberCreate(
@@ -141,11 +147,13 @@ impl MacOSHidBackend {
                 &product_id as *const u32 as *const std::ffi::c_void,
             );
             CFDictionarySetValue(dict, product_key, product_val);
-            
+            CFRelease(product_key);
+            CFRelease(product_val);
+
             // Set report descriptor
             let desc_key = CFStringCreateWithCString(
                 std::ptr::null(),
-                b"ReportDescriptor\0".as_ptr() as *const i8,
+                c"ReportDescriptor".as_ptr(),
                 K_CF_STRING_ENCODING_UTF8,
             );
             let desc_val = CFDataCreate(
@@ -154,24 +162,26 @@ impl MacOSHidBackend {
                 report_descriptor.len() as isize,
             );
             CFDictionarySetValue(dict, desc_key, desc_val);
-            
+            CFRelease(desc_key);
+            CFRelease(desc_val);
+
             // Create device
             let device = IOHIDUserDeviceCreate(std::ptr::null(), dict as *const std::ffi::c_void);
-            
+            CFRelease(dict as *const std::ffi::c_void);
+
             if device.is_null() {
-                CFRelease(dict as *const std::ffi::c_void);
                 return Err(Error::CreateFailed(
-                    "IOHIDUserDevice requires entitlements".into()
+                    "IOHIDUserDevice requires entitlements".into(),
                 ));
             }
-            
+
             // Schedule with run loop
             IOHIDUserDeviceScheduleWithRunLoop(
                 device,
                 CFRunLoopGetCurrent(),
                 kCFRunLoopDefaultMode,
             );
-            
+
             Ok(Self {
                 device,
                 _running: Arc::new(AtomicBool::new(true)),
@@ -181,16 +191,23 @@ impl MacOSHidBackend {
 }
 
 impl HidBackend for MacOSHidBackend {
+    fn backend_name(&self) -> &'static str {
+        "iohid_user_device"
+    }
+
     fn send_report(&self, report: &[u8]) -> Result<()> {
         unsafe {
             let result = IOHIDUserDeviceHandleReport(self.device, report.as_ptr(), report.len());
             if result != 0 {
-                return Err(Error::SendFailed(format!("IOHIDUserDeviceHandleReport failed: {}", result)));
+                return Err(Error::SendFailed(format!(
+                    "IOHIDUserDeviceHandleReport failed: {}",
+                    result
+                )));
             }
         }
         Ok(())
     }
-    
+
     fn destroy(self: Box<Self>) -> Result<()> {
         unsafe {
             if !self.device.is_null() {

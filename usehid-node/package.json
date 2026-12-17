@@ -1,28 +1,46 @@
 {
   "name": "usehid",
-  "version": "0.1.0",
-  "description": "Cross-platform virtual HID device library for AI agents",
+  "version": "0.2.0",
+  "description": "Synchronous Node.js Agent v1 bindings for useHID",
   "main": "index.js",
   "types": "index.d.ts",
   "files": [
     "index.js",
     "index.d.ts",
+    "native-loader.js",
     "README.md"
   ],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "build:debug": "node scripts/build.js --debug",
+    "test": "node --test"
+  },
+  "napi": {
+    "name": "usehid"
+  },
+  "optionalDependencies": {
+    "usehid-linux-x64-gnu": "0.2.0",
+    "usehid-win32-x64-msvc": "0.2.0",
+    "usehid-darwin-x64": "0.2.0",
+    "usehid-darwin-arm64": "0.2.0"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "2.18.4"
+  },
+  "engines": {
+    "node": ">=16"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/jiusanzhou/usehid"
+    "url": "https://github.com/jiusanzhou/usehid",
+    "directory": "usehid-node"
   },
   "license": "MIT",
   "keywords": [
     "hid",
-    "virtual",
-    "mouse",
-    "keyboard",
-    "gamepad",
     "automation",
-    "ai",
-    "agent"
+    "agent",
+    "napi"
   ],
   "author": "Zoe <zoe@zoe.im>"
 }

@@ -94,32 +94,66 @@ pub enum MouseCommand {
 
 pub fn to_action(cmd: MouseCommand) -> AgentAction {
     match cmd {
-        MouseCommand::MoveTo { x, y, duration, tween } => {
-            AgentAction::MouseMoveTo { x, y, duration, tween }
-        }
-        MouseCommand::Move { x, y, duration, tween } => {
-            AgentAction::MouseMove { x, y, duration, tween }
-        }
-        MouseCommand::Click { button } => {
-            AgentAction::MouseClick { button: Some(button) }
-        }
-        MouseCommand::DoubleClick { button } => {
-            AgentAction::MouseDoubleClick { button: Some(button) }
-        }
-        MouseCommand::Down { button } => {
-            AgentAction::MouseDown { button: Some(button) }
-        }
-        MouseCommand::Up { button } => {
-            AgentAction::MouseUp { button: Some(button) }
-        }
-        MouseCommand::Scroll { delta } => {
-            AgentAction::MouseScroll { delta }
-        }
-        MouseCommand::Drag { x, y, button, duration, tween } => {
-            AgentAction::MouseDrag { x, y, button: Some(button), duration, tween }
-        }
-        MouseCommand::DragTo { x, y, button, duration, tween } => {
-            AgentAction::MouseDragTo { x, y, button: Some(button), duration, tween }
-        }
+        MouseCommand::MoveTo {
+            x,
+            y,
+            duration,
+            tween,
+        } => AgentAction::MouseMoveTo {
+            x,
+            y,
+            duration,
+            tween,
+        },
+        MouseCommand::Move {
+            x,
+            y,
+            duration,
+            tween,
+        } => AgentAction::MouseMove {
+            x,
+            y,
+            duration,
+            tween,
+        },
+        MouseCommand::Click { button } => AgentAction::MouseClick {
+            button: Some(button),
+        },
+        MouseCommand::DoubleClick { button } => AgentAction::MouseDoubleClick {
+            button: Some(button),
+        },
+        MouseCommand::Down { button } => AgentAction::MouseDown {
+            button: Some(button),
+        },
+        MouseCommand::Up { button } => AgentAction::MouseUp {
+            button: Some(button),
+        },
+        MouseCommand::Scroll { delta } => AgentAction::MouseScroll { delta },
+        MouseCommand::Drag {
+            x,
+            y,
+            button,
+            duration,
+            tween,
+        } => AgentAction::MouseDrag {
+            x,
+            y,
+            button: Some(button),
+            duration,
+            tween,
+        },
+        MouseCommand::DragTo {
+            x,
+            y,
+            button,
+            duration,
+            tween,
+        } => AgentAction::MouseDragTo {
+            x,
+            y,
+            button: Some(button),
+            duration,
+            tween,
+        },
     }
 }

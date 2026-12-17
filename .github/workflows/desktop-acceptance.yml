@@ -1,0 +1,52 @@
+name: Desktop Acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type I_AUTHORIZE_TEST_OWNED_DESKTOP_CHANGES'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-acceptance
+  cancel-in-progress: false
+
+jobs:
+  fixture-smoke:
+    name: Test-owned fixture (${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm == 'I_AUTHORIZE_TEST_OWNED_DESKTOP_CHANGES' && vars.USEHID_DESKTOP_ACCEPTANCE_READY == 'true'
+    runs-on: ${{ matrix.runner }}
+    environment: desktop-acceptance
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-xvfb
+            runner: ubuntu-latest
+            python: python3
+          - name: macos-interactive
+            runner: [self-hosted, macOS, desktop-acceptance]
+            python: python3
+          - name: windows-interactive
+            runner: [self-hosted, windows, desktop-acceptance]
+            python: python
+    env:
+      USEHID_DESKTOP_ACCEPTANCE: ${{ inputs.confirm }}
+      USEHID_DESKTOP_FIXTURE_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Provision isolated Linux display
+        if: matrix.name == 'linux-xvfb'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk xvfb
+      - name: Run only the ignored fixture workflow on Linux
+        if: matrix.name == 'linux-xvfb'
+        run: xvfb-run -a cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_agent_workflow -- --ignored --exact --nocapture --test-threads=1
+      - name: Run only the ignored fixture workflow on interactive runners
+        if: matrix.name != 'linux-xvfb'
+        run: cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_agent_workflow -- --ignored --exact --nocapture --test-threads=1

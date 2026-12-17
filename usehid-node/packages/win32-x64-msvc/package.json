@@ -1,0 +1,19 @@
+{
+  "name": "usehid-win32-x64-msvc",
+  "version": "0.2.0",
+  "description": "useHID Agent v1 native binding for Windows x64 MSVC",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "*.node"
+  ],
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "engines": { "node": ">=16" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jiusanzhou/usehid",
+    "directory": "usehid-node/packages/win32-x64-msvc"
+  },
+  "license": "MIT"
+}

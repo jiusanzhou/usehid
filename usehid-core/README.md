@@ -12,6 +12,8 @@ Cross-platform virtual HID device library for AI agents. Control mouse, keyboard
 - ⌨️ **Virtual Keyboard** - Type text, press keys, key combinations
 - 🎮 **Virtual Gamepad** - Joysticks, buttons, triggers
 - 🤖 **Agent API** - JSON-based interface for LLM tool-calling
+- 📸 **Desktop Awareness** - Multi-display capture metadata, windows, accessibility, and multi-scale image matching
+- ⏱️ **Reliable Automation** - Pure request validation and deterministic window/element/image waits
 - 🦀 **Pure Rust** - Safe, fast, no unsafe dependencies
 
 ## Platform Support
@@ -30,7 +32,7 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-usehid = "0.1"
+usehid = "0.2"
 ```
 
 ### For AI Agents (Recommended)
@@ -49,7 +51,20 @@ agent.execute_json(r#"{"action": "mouse_scroll", "delta": -3}"#);
 agent.execute_json(r#"{"action": "type", "text": "Hello, World!"}"#);
 agent.execute_json(r#"{"action": "key_press", "key": "enter"}"#);
 agent.execute_json(r#"{"action": "key_combo", "modifiers": ["ctrl"], "key": "s"}"#);
+
+// Static preflight only: no device creation, desktop query, capture, or sleep.
+let result = agent.execute_json(r#"{"action":"validate","request":{"action":"click","x":100,"y":200}}"#);
+assert_eq!(result.valid, Some(true));
+
+// Synchronous read-only polling with a stable timeout error on failure.
+let result = agent.execute_json(r#"{"action":"wait_for_window","title":"Editor","timeout_ms":3000}"#);
 ```
+
+The Agent v1 API also supports display enumeration and capture metadata, native window management, multi-scale/masked image matching, and `wait_for_element`/`wait_for_image`.
+
+The State + Action engine adds `capabilities`, runtime `preflight`, scoped `observe`, and `act` envelopes with preconditions, submission/verification/cleanup receipts, and cooperative `cancel`. Snapshots are not atomic across components, and revisions are scoped to each `AgentHID`. All mutations share a process-local nonblocking gate. Use `AgentHID::cancel_action("action-id")` from another thread or handle; it does not borrow the executing instance. Cancellation does not interrupt an OS call already in progress. See `docs/AGENT_API_SPEC.md` for the complete contract and safety boundaries.
+
+For practical applications, see [`examples/README.md`](examples/README.md): `workspace_layout` saves and restores selected window geometry, `rescue_windows` recovers explicitly selected off-screen windows, and `capture_evidence` writes a scoped PNG plus capture-metadata manifest. Window changes are dry-run by default and require `--execute`.
 
 ### Direct Device Control
 
