@@ -38,4 +38,6 @@ Normal contract tests and release dry runs do not capture or mutate a desktop. T
 
 PyPI, npm, and GitHub Release uploads run only for `v*` tags after the build/test jobs and the protected `release` environment approval. PyPI uses OIDC trusted publishing. npm uses `NPM_TOKEN` when that secret is configured; otherwise it installs a current npm CLI and attempts OIDC trusted publishing, which must also be configured for each npm package. The npm job publishes the four tested native platform tarballs first and the main package last, so the main package never precedes its required optional dependencies. Go is currently distributed as source with a separately built Rust static library; the workflow does not upload a Go module, native static libraries, or the Rust crate automatically.
 
+If only the npm upload fails after a release run has passed `validate-artifacts`, a manual `workflow_dispatch` with `npm_artifacts_run_id` set to that run ID runs only the protected npm recovery job. It downloads the exact tested tarballs from the original run and does not rebuild packages, move the release tag, or repeat PyPI/GitHub uploads. An empty input retains the normal non-publishing dry-run behavior.
+
 Implementation work and local verification do not authorize tagging, pushing, approving the environment, or publishing packages.

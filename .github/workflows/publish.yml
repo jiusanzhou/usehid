@@ -6,6 +6,12 @@ on:
       - 'v*'
       - 'test-*'
   workflow_dispatch:
+    inputs:
+      npm_artifacts_run_id:
+        description: 'Validated release run ID for npm-only recovery; empty for a normal dry run'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ permissions:
 jobs:
   validate-version:
     name: Validate release versions
+    if: github.event_name != 'workflow_dispatch' || inputs.npm_artifacts_run_id == ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -327,11 +334,63 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           pattern: node-main
+          merge-multiple: true
           path: dist/main
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@latest
+      - name: Configure token authentication when provided
+        if: env.NPM_AUTH_TOKEN != ''
+        run: npm config set //registry.npmjs.org/:_authToken "$NPM_AUTH_TOKEN"
+      - name: Publish native packages first
+        shell: bash
+        run: |
+          for tarball in dist/native/*.tgz; do
+            npm publish "$tarball" --access public --provenance
+          done
+      - name: Publish main package last
+        shell: bash
+        run: npm publish dist/main/*.tgz --access public --provenance
+
+  recover-npm:
+    name: Recover npm from validated artifacts
+    if: github.event_name == 'workflow_dispatch' && inputs.npm_artifacts_run_id != ''
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+
+    env:
+      NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+    steps:
+      - name: Download tested native packages from the release run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-native-*
+          merge-multiple: true
+          path: dist/native
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.npm_artifacts_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download tested main package from the release run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-main
+          merge-multiple: true
+          path: dist/main
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.npm_artifacts_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Install npm with trusted publishing support
         run: npm install --global npm@latest
       - name: Configure token authentication when provided
