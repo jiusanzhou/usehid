@@ -99,10 +99,9 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           working-directory: usehid-python
-          python-version: ${{ matrix.python-version }}
           manylinux: auto
           before-script-linux: yum install -y libX11-devel
-          args: --release --out ../target/wheels
+          args: --release --interpreter python${{ matrix.python-version }} --out ../target/wheels
 
       - name: Build wheel (macOS and Windows)
         if: runner.os != 'Linux'
