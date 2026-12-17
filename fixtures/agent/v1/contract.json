@@ -1,0 +1,472 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "malformed_json",
+      "input": "{",
+      "success": false,
+      "error": "invalid_json"
+    },
+    {
+      "name": "request_must_be_an_object",
+      "input": [],
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "action_is_required",
+      "input": {},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "unknown_action",
+      "input": {"action": "not_an_action"},
+      "success": false,
+      "error": "unsupported_action"
+    },
+    {
+      "name": "unknown_field_is_rejected",
+      "input": {"action": "failsafe_status", "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "canonical_click_requires_both_coordinates",
+      "input": {"action": "click", "x": 10},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "canonical_click_rejects_unknown_button",
+      "input": {"action": "click", "button": "back"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "legacy_click_rejects_unknown_button",
+      "input": {"action": "mouse_click", "button": "back"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "canonical_move_rejects_unknown_tween",
+      "input": {"action": "move", "x": 1, "y": 2, "tween": "invalid"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "legacy_move_rejects_unknown_tween",
+      "input": {"action": "mouse_move", "x": 1, "y": 2, "tween": "invalid"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "unknown_modifier_is_rejected",
+      "input": {"action": "key_combo", "modifiers": ["ctrl", "hyper"], "key": "c"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "unknown_key_is_rejected_before_device_creation",
+      "input": {"action": "key_press", "key": "not_a_key"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "unknown_gamepad_button_is_rejected_before_device_creation",
+      "input": {"action": "gamepad_press", "button": "not_a_button"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "unsupported_character_is_reported_before_device_creation",
+      "input": {"action": "type", "text": "A你B"},
+      "success": false,
+      "error": "unsupported_character"
+    },
+    {
+      "name": "empty_screenshot_region_is_rejected",
+      "input": {"action": "screenshot_region", "x": 0, "y": 0, "width": 0, "height": 10},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "scroll_delta_is_range_checked",
+      "input": {"action": "scroll", "delta": 128},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "long_click_duration_is_type_checked",
+      "input": {"action": "long_click", "duration": -1},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "legacy_drag_rejects_unknown_button",
+      "input": {"action": "mouse_drag", "x": 1, "y": 2, "button": "back"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_unknown_region_fields",
+      "input": {"action": "find_image", "template": "", "region": {"x": 0, "y": 0, "width": 10, "height": 10, "extra": true}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_invalid_threshold_before_capture",
+      "input": {"action": "find_image", "template": "", "threshold": 1.1},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_empty_region_before_capture",
+      "input": {"action": "find_image", "template": "", "region": {"x": 0, "y": 0, "width": 0, "height": 10}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_invalid_base64_before_capture",
+      "input": {"action": "find_image", "template": "not base64!"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_non_png_data_before_capture",
+      "input": {"action": "find_image", "template": "bm90IGEgcG5n"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_empty_scales_before_capture",
+      "input": {"action": "find_image", "template": "", "scales": []},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_out_of_range_scale_before_capture",
+      "input": {"action": "find_image", "template": "", "scales": [0.09]},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_too_many_scales_before_capture",
+      "input": {"action": "find_image", "template": "", "scales": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_zero_max_matches_before_capture",
+      "input": {"action": "find_image", "template": "", "max_matches": 0},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_excess_max_matches_before_capture",
+      "input": {"action": "find_image", "template": "", "max_matches": 101},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_invalid_nms_threshold_before_capture",
+      "input": {"action": "find_image", "template": "", "nms_threshold": 1.1},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_invalid_mask_base64_before_capture",
+      "input": {"action": "find_image", "template": "", "mask": "not base64!"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_diagnostics_is_type_checked",
+      "input": {"action": "find_image", "template": "", "diagnostics": "yes"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "display_list_rejects_unknown_fields",
+      "input": {"action": "display_list", "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "screenshot_rejects_empty_display_before_capture",
+      "input": {"action": "screenshot", "display": ""},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "screenshot_display_is_type_checked",
+      "input": {"action": "screenshot", "display": 1},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_display_and_region_before_capture",
+      "input": {"action": "find_image", "template": "", "display": "primary", "region": {"x": 0, "y": 0, "width": 10, "height": 10}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "find_image_rejects_empty_display_before_capture",
+      "input": {"action": "find_image", "template": "", "display": ""},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "window_list_rejects_unknown_fields",
+      "input": {"action": "window_list", "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "window_action_requires_a_selector",
+      "input": {"action": "window_focus"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "window_action_rejects_multiple_selectors",
+      "input": {"action": "window_focus", "id": "42", "title": "Editor"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "window_resize_rejects_zero_dimensions",
+      "input": {"action": "window_resize", "id": "42", "width": 0, "height": 100},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "validate_accepts_mutation_without_executing_it",
+      "input": {"action": "validate", "request": {"action": "click", "x": 10, "y": 20}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_accepts_capture_without_capturing",
+      "input": {"action": "validate", "request": {"action": "screenshot"}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_accepts_window_query_without_enumerating",
+      "input": {"action": "validate", "request": {"action": "window_list"}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_accepts_wait_without_polling",
+      "input": {"action": "validate", "request": {"action": "wait_for_element", "title": "Fixture", "timeout_ms": 0}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_reports_invalid_nested_action",
+      "input": {"action": "validate", "request": {"action": "click", "button": "back"}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "validate_rejects_nested_validate",
+      "input": {"action": "validate", "request": {"action": "validate", "request": {"action": "size"}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "validate_rejects_non_object_request",
+      "input": {"action": "validate", "request": "click"},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "validate_rejects_unknown_outer_field",
+      "input": {"action": "validate", "request": {"action": "size"}, "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "validate_decodes_image_without_capturing",
+      "input": {"action": "validate", "request": {"action": "find_image", "template": "not base64!"}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "wait_for_window_rejects_unknown_fields",
+      "input": {"action": "wait_for_window", "id": "42", "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_window_requires_a_selector",
+      "input": {"action": "wait_for_window", "timeout_ms": 0},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_window_rejects_multiple_selectors",
+      "input": {"action": "wait_for_window", "id": "42", "title": "Editor"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_window_rejects_element_role",
+      "input": {"action": "wait_for_window", "title": "Editor", "role": "AXButton"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_element_rejects_window_id",
+      "input": {"action": "wait_for_element", "id": "42"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_timeout_is_range_checked",
+      "input": {"action": "wait_for_element", "title": "Fixture", "timeout_ms": 300001},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_poll_interval_rejects_zero",
+      "input": {"action": "wait_for_window", "id": "42", "poll_interval_ms": 0},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_poll_interval_is_range_checked",
+      "input": {"action": "wait_for_element", "poll_interval_ms": 10001},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_diagnostics_is_type_checked",
+      "input": {"action": "wait_for_element", "diagnostics": "yes"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_image_rejects_display_and_region_before_capture",
+      "input": {"action": "wait_for_image", "template": "", "display": "primary", "region": {"x": 0, "y": 0, "width": 10, "height": 10}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "wait_for_image_rejects_invalid_base64_before_capture",
+      "input": {"action": "wait_for_image", "template": "not base64!"},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "validate_accepts_capabilities_without_runtime_probes",
+      "input": {"action": "validate", "request": {"action": "capabilities"}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_accepts_bounded_observe_without_observing",
+      "input": {"action": "validate", "request": {"action": "observe", "scope": {"displays": false, "windows": false, "cursor": false, "accessibility": {"depth": 3, "max_elements": 256}, "capture": {"region": {"x": 0, "y": 0, "width": 10, "height": 10}, "max_bytes": 8388608}}}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "observe_rejects_display_and_region",
+      "input": {"action": "observe", "scope": {"capture": {"display": "primary", "region": {"x": 0, "y": 0, "width": 10, "height": 10}}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "observe_requires_an_explicit_capture_target",
+      "input": {"action": "observe", "scope": {"capture": {"max_bytes": 1024}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "observe_rejects_excess_capture_budget_before_capture",
+      "input": {"action": "observe", "scope": {"capture": {"display": "primary", "max_bytes": 16777217}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "observe_rejects_unbounded_accessibility",
+      "input": {"action": "observe", "scope": {"accessibility": {"depth": 9}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "preflight_rejects_recursive_engine_control",
+      "input": {"action": "preflight", "request": {"action": "observe"}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "preflight_rejects_invalid_nested_request_before_probes",
+      "input": {"action": "preflight", "request": {"action": "click", "x": 1}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "validate_accepts_act_without_executing_it",
+      "input": {"action": "validate", "request": {"action": "act", "action_id": "fixture-1", "request": {"action": "click", "x": 10, "y": 20}}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "act_rejects_invalid_action_id",
+      "input": {"action": "act", "action_id": "not valid", "request": {"action": "mouse_down"}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "act_rejects_recursive_engine_control",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "cancel", "action_id": "other"}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "act_rejects_window_precondition_for_mouse_request",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "mouse_down"}, "preconditions": {"window": {"id": "42"}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "act_rejects_verify_exists_false_with_attributes",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "window_close", "id": "42"}, "verify": {"window": {"id": "42", "exists": false, "title": "Editor"}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "act_rejects_zero_verification_poll_interval",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "window_focus", "id": "42"}, "verify": {"window": {"id": "42"}, "poll_interval_ms": 0}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "cancel_rejects_invalid_action_id_without_runtime_access",
+      "input": {"action": "cancel", "action_id": ""},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "failsafe_status_needs_no_device",
+      "input": {"action": "failsafe_status"},
+      "success": true,
+      "error": null
+    }
+  ]
+}

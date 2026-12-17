@@ -1,69 +1,77 @@
-# useHID Node.js Bindings
+# useHID Node.js bindings
 
-[![npm](https://img.shields.io/npm/v/usehid.svg)](https://www.npmjs.com/package/usehid)
-[![Node](https://img.shields.io/node/v/usehid.svg)](https://www.npmjs.com/package/usehid)
-
-Cross-platform virtual HID device library for Node.js/TypeScript.
+Synchronous napi-rs bindings for the useHID Agent v1 JSON API.
 
 ## Installation
 
-```bash
+```sh
 npm install usehid
-# or
-pnpm add usehid
 ```
 
-## Quick Start
+The main package selects exactly one native optional dependency for the current platform. Version 0.2.0 supports:
 
-```typescript
-import { Mouse, Keyboard, AgentHID } from 'usehid';
+- `linux-x64-gnu`
+- `win32-x64-msvc`
+- `darwin-x64`
+- `darwin-arm64`
 
-// Basic Mouse
-const mouse = new Mouse();
-mouse.moveBy(100, 50);
-mouse.click();
-mouse.doubleClick('left');
-mouse.scroll(-3);  // Scroll down
-mouse.close();
+Do not disable optional dependencies. If a native package is missing or cannot be loaded, constructing `AgentHID` throws an actionable error; there is no JavaScript stub fallback.
 
-// Basic Keyboard
-const keyboard = new Keyboard();
-keyboard.typeText("Hello, World!");
-keyboard.press("enter");
-keyboard.combo(["ctrl"], "c");  // Copy
-keyboard.close();
+## API
 
-// For AI Agents
+```js
+const { AgentHID } = require('usehid');
+
 const agent = new AgentHID();
-
-// Execute actions
-const result = agent.execute({
-  action: "mouse_move",
-  x: 100,
-  y: 200
-});
-
-agent.execute({
-  action: "type",
-  text: "Hello from AI!"
-});
-
-agent.execute({
-  action: "key_combo",
-  modifiers: ["ctrl", "shift"],
-  key: "s"
-});
+const response = JSON.parse(agent.executeJson('{"action":"failsafe_status"}'));
+console.log(response);
 
 agent.close();
+agent.close(); // Idempotent.
 ```
 
-## Building
+`executeJson(jsonString) -> string` accepts the Agent v1 wire format and returns the core JSON response unchanged in structure. Actions are parsed and validated by the Rust core, not by JavaScript. `close()` releases native resources; calling `executeJson` after close throws an `Error`.
 
-```bash
+```js
+// Pure static preflight; no input, desktop query, capture, enumeration, or sleep.
+const preflight = JSON.parse(agent.executeJson(JSON.stringify({
+  action: 'validate',
+  request: { action: 'click', x: 100, y: 200 },
+})));
+
+// Synchronous read-only wait; error === 'timeout' when the condition stays absent.
+const window = JSON.parse(agent.executeJson(JSON.stringify({
+  action: 'wait_for_window', title: 'Editor', timeout_ms: 3000, diagnostics: true,
+})));
+```
+
+The same JSON contract includes multi-display capture metadata, multi-scale/masked image matching, and window/element/image waits. Wait diagnostics contain `attempts` and `elapsed_ms`. The State + Action engine adds `capabilities`, runtime `preflight`, scoped `observe`, and `act` with preconditions, verification, and submission/cleanup receipts.
+
+**Event-loop blocking:** both methods are synchronous. `executeJson` runs on Node's event-loop thread and blocks it until the action completes, including typing intervals, animations, and other waits. Run an instance in a Node worker thread if your application must keep its main event loop responsive. To cancel an active `act`, execute `{"action":"cancel","action_id":"..."}` from a separate worker thread/handle; the main event loop cannot issue cancellation while it is blocked. Cancellation and mutation busy protection are process-local and cooperative.
+
+The Agent v1 request and response contract is documented in `../docs/AGENT_API_SPEC.md` in the source repository.
+
+## Build and test from source
+
+Node.js 16 or newer, npm, and a Rust toolchain are required.
+
+```sh
 cd usehid-node
-npm install
+npm ci
 npm run build
+npm test
 ```
+
+The build compiles the current host's release addon into its local platform package and generates native declarations beside the addon. The main `index.d.ts` describes the narrow public wrapper. For a debug build, run `npm run build:debug`. To cross-build a supported Rust target:
+
+```sh
+node scripts/build.js --target aarch64-apple-darwin
+node scripts/build.js --target x86_64-apple-darwin
+node scripts/build.js --target x86_64-pc-windows-msvc
+node scripts/build.js --target x86_64-unknown-linux-gnu
+```
+
+The native target must be installed with `rustup target add` first. Tests use the actual native addon and the shared fixtures; they do not perform real input, screenshots, or window actions.
 
 ## License
 

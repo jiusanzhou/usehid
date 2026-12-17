@@ -6,57 +6,191 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
+  validate-version:
+    name: Validate package versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python scripts/check_versions.py
+
   build-rust:
-    name: Build Rust (usehid-core)
+    name: Build Rust
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    
+
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      
-      - name: Build
-        run: cargo build --release -p usehid-core
+        with:
+          components: rustfmt, clippy
 
-      - name: Build CLI
-        run: cargo build --release -p usehid-cli
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check native binding crates
+        run: cargo check -p usehid-node -p usehid-ffi
+
+      - name: Build
+        run: cargo build --release -p usehid -p usehid-cli
 
       - name: Test
-        run: cargo test -p usehid-core
+        run: cargo test --workspace
+
+      - name: Compile desktop acceptance with authorization closed
+        run: cargo test -p usehid --features desktop-acceptance --test desktop_acceptance
+
+  test-go:
+    name: Test Go binding (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          # CI-only GNU target matches the MinGW linker used by CGO on Windows.
+          - os: windows-latest
+            target: x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Build Rust static library
+        run: cargo build --release -p usehid-ffi --target ${{ matrix.target }}
+      - name: Run Go contract tests
+        working-directory: usehid-go
+        env:
+          CGO_LDFLAGS: -L${{ github.workspace }}/target/${{ matrix.target }}/release
+        run: go test ./...
+
+  build-node:
+    name: Build and test Node (${{ matrix.package }})
+    needs: validate-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            package: linux-x64-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            package: win32-x64-msvc
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            package: darwin-x64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            package: darwin-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: usehid-node/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Node build tools
+        working-directory: usehid-node
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build native addon
+        working-directory: usehid-node
+        run: node scripts/build.js --target ${{ matrix.target }}
+      - name: Run native contract tests
+        working-directory: usehid-node
+        run: npm test
+      - name: Pack main and platform packages
+        working-directory: usehid-node
+        shell: bash
+        run: |
+          mkdir -p ../target/npm/main ../target/npm/native
+          npm pack "./packages/${{ matrix.package }}" --pack-destination ../target/npm/native
+          npm pack . --pack-destination ../target/npm/main
+      - name: Test offline tarball installation
+        working-directory: usehid-node
+        shell: bash
+        env:
+          INSTALL_DIR: ${{ runner.temp }}/usehid-node-install
+        run: |
+          npm install --prefix "$INSTALL_DIR" --offline --ignore-scripts --no-audit --no-fund \
+            ../target/npm/main/*.tgz ../target/npm/native/*.tgz
+          node -e 'const { AgentHID } = require(process.env.INSTALL_DIR + "/node_modules/usehid"); const agent = new AgentHID(); const result = JSON.parse(agent.executeJson("{\"action\":\"failsafe_status\"}")); agent.close(); if (!result.success) throw new Error(result.message);'
 
   build-python:
-    name: Build Python wheels
+    name: Build and test Python wheels
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ['3.11']
-    
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      
+
       - name: Install maturin
-        run: pip install maturin
-      
+        run: python -m pip install maturin
+
       - name: Build wheel
         working-directory: usehid-python
-        run: maturin build --release
-      
+        run: maturin build --release --out ../target/wheels
+
+      - name: Create isolated environment and install wheel
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/usehid-venv"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PYTHON="$RUNNER_TEMP/usehid-venv/Scripts/python.exe"
+          else
+            PYTHON="$RUNNER_TEMP/usehid-venv/bin/python"
+          fi
+          "$PYTHON" -m pip install --no-index --find-links=target/wheels usehid
+
+      - name: Run installed-wheel smoke tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PYTHON="$RUNNER_TEMP/usehid-venv/Scripts/python.exe"
+          else
+            PYTHON="$RUNNER_TEMP/usehid-venv/bin/python"
+          fi
+          cd "$RUNNER_TEMP"
+          "$PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/usehid-python/tests" -p 'test_*.py'
+
       - name: Upload wheel
         uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: usehid-python/target/wheels/*.whl
+          path: target/wheels/*.whl

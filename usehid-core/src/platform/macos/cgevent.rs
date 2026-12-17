@@ -15,20 +15,20 @@ extern "C" {
         mouseCursorPosition: CGPoint,
         mouseButton: u32,
     ) -> *mut std::ffi::c_void;
-    
+
     fn CGEventCreateKeyboardEvent(
         source: *const std::ffi::c_void,
         virtualKey: u16,
         keyDown: bool,
     ) -> *mut std::ffi::c_void;
-    
+
     fn CGEventCreateScrollWheelEvent(
         source: *const std::ffi::c_void,
         units: u32,
         wheelCount: u32,
         wheel1: i32,
     ) -> *mut std::ffi::c_void;
-    
+
     fn CGEventPost(tap: u32, event: *mut std::ffi::c_void);
     fn CFRelease(cf: *const std::ffi::c_void);
     fn CGEventSetFlags(event: *mut std::ffi::c_void, flags: u64);
@@ -90,12 +90,12 @@ impl CGEventMouseBackend {
             let event = CGEventCreate(std::ptr::null());
             if event.is_null() {
                 return Err(Error::CreateFailed("Failed to create CGEvent".into()));
-       }
+            }
             let pos = CGEventGetLocation(event);
             CFRelease(event as *const std::ffi::c_void);
             pos
         };
-        
+
         Ok(Self {
             state: UnsafeCell::new(MouseState {
                 current_pos: pos,
@@ -103,15 +103,10 @@ impl CGEventMouseBackend {
             }),
         })
     }
-    
+
     fn post_mouse_event(&self, event_type: u32, button: u32, pos: CGPoint) -> Result<()> {
         unsafe {
-            let event = CGEventCreateMouseEvent(
-                std::ptr::null(),
-                event_type,
-                pos,
-                button,
-            );
+            let event = CGEventCreateMouseEvent(std::ptr::null(), event_type, pos, button);
             if event.is_null() {
                 return Err(Error::SendFailed("Failed to create mouse event".into()));
             }
@@ -123,58 +118,68 @@ impl CGEventMouseBackend {
 }
 
 impl HidBackend for CGEventMouseBackend {
+    fn backend_name(&self) -> &'static str {
+        "cgevent"
+    }
+
     fn send_report(&self, report: &[u8]) -> Result<()> {
         if report.len() < 4 {
             return Err(Error::SendFailed("Invalid mouse report".into()));
         }
-        
+
         let buttons = report[0];
         let dx = report[1] as i8;
         let dy = report[2] as i8;
         let wheel = report[3] as i8;
-        
+
         // SAFETY: We're single-threaded in practice for HID operations
         let state = unsafe { &mut *self.state.get() };
-        
-        state.current_pos.x += dx as f64;
-        state.current_pos.y += dy as f64;
-        
-        // Clamp to screen bounds (approximate)
-        if state.current_pos.x < 0.0 { state.current_pos.x = 0.0; }
-        if state.current_pos.y < 0.0 { state.current_pos.y = 0.0; }
-        
+
+        if dx != 0 || dy != 0 {
+            let event = unsafe { CGEventCreate(std::ptr::null()) };
+            if event.is_null() {
+                return Err(Error::SendFailed(
+                    "Failed to query cursor before relative movement".into(),
+                ));
+            }
+            state.current_pos = unsafe { CGEventGetLocation(event) };
+            unsafe { CFRelease(event as *const std::ffi::c_void) };
+            state.current_pos.x += dx as f64;
+            state.current_pos.y += dy as f64;
+        }
+
         let pos = state.current_pos;
-        
+
         // Move mouse
         if dx != 0 || dy != 0 {
             self.post_mouse_event(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, pos)?;
         }
-        
+
         // Handle button changes
         let old_buttons = state.buttons;
         state.buttons = buttons;
-        
+
         // Left button
         if (buttons & 0x01) != 0 && (old_buttons & 0x01) == 0 {
             self.post_mouse_event(K_CG_EVENT_LEFT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_LEFT, pos)?;
         } else if (buttons & 0x01) == 0 && (old_buttons & 0x01) != 0 {
             self.post_mouse_event(K_CG_EVENT_LEFT_MOUSE_UP, K_CG_MOUSE_BUTTON_LEFT, pos)?;
         }
-        
+
         // Right button
         if (buttons & 0x02) != 0 && (old_buttons & 0x02) == 0 {
             self.post_mouse_event(K_CG_EVENT_RIGHT_MOUSE_DOWN, K_CG_MOUSE_BUTTON_RIGHT, pos)?;
         } else if (buttons & 0x02) == 0 && (old_buttons & 0x02) != 0 {
             self.post_mouse_event(K_CG_EVENT_RIGHT_MOUSE_UP, K_CG_MOUSE_BUTTON_RIGHT, pos)?;
         }
-        
+
         // Middle button
         if (buttons & 0x04) != 0 && (old_buttons & 0x04) == 0 {
             self.post_mouse_event(K_CG_EVENT_OTHER_MOUSE_DOWN, K_CG_MOUSE_BUTTON_CENTER, pos)?;
         } else if (buttons & 0x04) == 0 && (old_buttons & 0x04) != 0 {
             self.post_mouse_event(K_CG_EVENT_OTHER_MOUSE_UP, K_CG_MOUSE_BUTTON_CENTER, pos)?;
         }
-        
+
         // Scroll wheel
         if wheel != 0 {
             unsafe {
@@ -190,35 +195,62 @@ impl HidBackend for CGEventMouseBackend {
                 }
             }
         }
-        
+
         Ok(())
     }
-    
+
     fn destroy(self: Box<Self>) -> Result<()> {
         Ok(())
     }
 }
 
+// USB HID modifier bit to macOS virtual keycode: left/right Control, Shift,
+// Option, and Command.
+const MODIFIER_VIRTUAL_KEYS: [u16; 8] = [0x3B, 0x38, 0x3A, 0x37, 0x3E, 0x3C, 0x3D, 0x36];
+
+#[derive(Debug, PartialEq, Eq)]
+struct KeyboardTransition {
+    virtual_key: u16,
+    key_down: bool,
+    flags: u64,
+}
+
+struct KeyboardState {
+    report: [u8; 8],
+}
+
 /// CGEvent-based keyboard backend
-pub struct CGEventKeyboardBackend;
+pub struct CGEventKeyboardBackend {
+    state: UnsafeCell<KeyboardState>,
+}
 
 unsafe impl Send for CGEventKeyboardBackend {}
 unsafe impl Sync for CGEventKeyboardBackend {}
 
 impl CGEventKeyboardBackend {
     pub fn new() -> Result<Self> {
-        Ok(Self)
+        Ok(Self {
+            state: UnsafeCell::new(KeyboardState { report: [0; 8] }),
+        })
     }
-    
+
     fn get_flags(modifiers: u8) -> u64 {
         let mut flags = 0u64;
-        if modifiers & 0x01 != 0 || modifiers & 0x10 != 0 { flags |= K_CG_EVENT_FLAG_MASK_CONTROL; }
-        if modifiers & 0x02 != 0 || modifiers & 0x20 != 0 { flags |= K_CG_EVENT_FLAG_MASK_SHIFT; }
-        if modifiers & 0x04 != 0 || modifiers & 0x40 != 0 { flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE; }
-        if modifiers & 0x08 != 0 || modifiers & 0x80 != 0 { flags |= K_CG_EVENT_FLAG_MASK_COMMAND; }
+        if modifiers & 0x01 != 0 || modifiers & 0x10 != 0 {
+            flags |= K_CG_EVENT_FLAG_MASK_CONTROL;
+        }
+        if modifiers & 0x02 != 0 || modifiers & 0x20 != 0 {
+            flags |= K_CG_EVENT_FLAG_MASK_SHIFT;
+        }
+        if modifiers & 0x04 != 0 || modifiers & 0x40 != 0 {
+            flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE;
+        }
+        if modifiers & 0x08 != 0 || modifiers & 0x80 != 0 {
+            flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
+        }
         flags
     }
-    
+
     // Convert USB HID keycode to macOS virtual keycode
     fn hid_to_virtual_key(hid: u8) -> Option<u16> {
         Some(match hid {
@@ -281,52 +313,123 @@ impl CGEventKeyboardBackend {
             _ => return None,
         })
     }
+
+    fn keyboard_transitions(previous: &[u8; 8], next: &[u8; 8]) -> Vec<KeyboardTransition> {
+        let mut transitions = Vec::new();
+        let previous_flags = Self::get_flags(previous[0]);
+
+        // Release keys before changing modifiers so their key-up events retain
+        // the modifier state in which they were pressed.
+        for &key in &previous[2..8] {
+            if key != 0 && !next[2..8].contains(&key) {
+                if let Some(virtual_key) = Self::hid_to_virtual_key(key) {
+                    transitions.push(KeyboardTransition {
+                        virtual_key,
+                        key_down: false,
+                        flags: previous_flags,
+                    });
+                }
+            }
+        }
+
+        let mut event_modifiers = previous[0];
+
+        for (bit, &virtual_key) in MODIFIER_VIRTUAL_KEYS.iter().enumerate() {
+            let mask = 1u8 << bit;
+            if previous[0] & mask != 0 && next[0] & mask == 0 {
+                event_modifiers &= !mask;
+                transitions.push(KeyboardTransition {
+                    virtual_key,
+                    key_down: false,
+                    flags: Self::get_flags(event_modifiers),
+                });
+            }
+        }
+
+        for (bit, &virtual_key) in MODIFIER_VIRTUAL_KEYS.iter().enumerate() {
+            let mask = 1u8 << bit;
+            if previous[0] & mask == 0 && next[0] & mask != 0 {
+                event_modifiers |= mask;
+                transitions.push(KeyboardTransition {
+                    virtual_key,
+                    key_down: true,
+                    flags: Self::get_flags(event_modifiers),
+                });
+            }
+        }
+
+        let next_flags = Self::get_flags(next[0]);
+        for &key in &next[2..8] {
+            if key != 0 && !previous[2..8].contains(&key) {
+                if let Some(virtual_key) = Self::hid_to_virtual_key(key) {
+                    transitions.push(KeyboardTransition {
+                        virtual_key,
+                        key_down: true,
+                        flags: next_flags,
+                    });
+                }
+            }
+        }
+
+        transitions
+    }
+
+    fn post_key_event(virtual_key: u16, key_down: bool, flags: u64) -> Result<()> {
+        unsafe {
+            let event = CGEventCreateKeyboardEvent(std::ptr::null(), virtual_key, key_down);
+            if event.is_null() {
+                return Err(Error::SendFailed("Failed to create keyboard event".into()));
+            }
+            CGEventSetFlags(event, flags);
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event as *const std::ffi::c_void);
+        }
+        Ok(())
+    }
 }
 
 impl HidBackend for CGEventKeyboardBackend {
+    fn backend_name(&self) -> &'static str {
+        "cgevent"
+    }
+
     fn send_report(&self, report: &[u8]) -> Result<()> {
         if report.len() < 8 {
             return Err(Error::SendFailed("Invalid keyboard report".into()));
         }
-        
-        let modifiers = report[0];
-        // report[1] is reserved
-        let keys = &report[2..8];
-        
-        let flags = Self::get_flags(modifiers);
-        
-        // Send key events
-        for &key in keys {
-            if key == 0 { continue; }
-            
-            if let Some(vk) = Self::hid_to_virtual_key(key) {
-                unsafe {
-                    // Key down
-                    let event = CGEventCreateKeyboardEvent(std::ptr::null(), vk, true);
-                    if !event.is_null() {
-                        CGEventSetFlags(event, flags);
-                        CGEventPost(K_CG_HID_EVENT_TAP, event);
-                        CFRelease(event as *const std::ffi::c_void);
-                    }
-                    
-                    // Small delay
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                    
-                    // Key up
-                    let event = CGEventCreateKeyboardEvent(std::ptr::null(), vk, false);
-                    if !event.is_null() {
-                        CGEventSetFlags(event, flags);
-                        CGEventPost(K_CG_HID_EVENT_TAP, event);
-                        CFRelease(event as *const std::ffi::c_void);
-                    }
-                }
-            }
+
+        let mut next = [0u8; 8];
+        next.copy_from_slice(&report[..8]);
+
+        let transitions = {
+            // SAFETY: HID operations are single-threaded, and this reference
+            // does not escape the scoped transition computation.
+            let state = unsafe { &*self.state.get() };
+            Self::keyboard_transitions(&state.report, &next)
+        };
+
+        for transition in transitions {
+            Self::post_key_event(
+                transition.virtual_key,
+                transition.key_down,
+                transition.flags,
+            )?;
         }
-        
+
+        {
+            // SAFETY: HID operations are single-threaded, no other state
+            // reference is live, and this reference does not escape the block.
+            let state = unsafe { &mut *self.state.get() };
+            state.report = next;
+        }
+
         Ok(())
     }
-    
+
     fn destroy(self: Box<Self>) -> Result<()> {
+        // Destruction is best-effort: a zero report releases every held key and
+        // modifier without turning a cleanup failure into a new public error.
+        let _ = self.send_report(&[0; 8]);
         Ok(())
     }
 }
@@ -337,4 +440,103 @@ pub fn create_cgevent_mouse_backend() -> Result<Box<dyn HidBackend>> {
 
 pub fn create_cgevent_keyboard_backend() -> Result<Box<dyn HidBackend>> {
     Ok(Box::new(CGEventKeyboardBackend::new()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(modifiers: u8, keys: &[u8]) -> [u8; 8] {
+        assert!(keys.len() <= 6);
+        let mut report = [0u8; 8];
+        report[0] = modifiers;
+        report[2..2 + keys.len()].copy_from_slice(keys);
+        report
+    }
+
+    fn transition(virtual_key: u16, key_down: bool, flags: u64) -> KeyboardTransition {
+        KeyboardTransition {
+            virtual_key,
+            key_down,
+            flags,
+        }
+    }
+
+    #[test]
+    fn key_down_and_key_up_emit_only_their_transition() {
+        let released = report(0, &[]);
+        let pressed = report(0, &[0x04]);
+
+        assert_eq!(
+            CGEventKeyboardBackend::keyboard_transitions(&released, &pressed),
+            vec![transition(0x00, true, 0)]
+        );
+        assert_eq!(
+            CGEventKeyboardBackend::keyboard_transitions(&pressed, &released),
+            vec![transition(0x00, false, 0)]
+        );
+    }
+
+    #[test]
+    fn repeated_identical_report_emits_no_transitions() {
+        let previous = report(0x21, &[0x04, 0x05]);
+
+        assert!(CGEventKeyboardBackend::keyboard_transitions(&previous, &previous).is_empty());
+    }
+
+    #[test]
+    fn rollover_releases_and_presses_only_changed_keys() {
+        let previous = report(0, &[0x04, 0x05]);
+        let next = report(0, &[0x05, 0x06]);
+
+        assert_eq!(
+            CGEventKeyboardBackend::keyboard_transitions(&previous, &next),
+            vec![transition(0x00, false, 0), transition(0x08, true, 0)]
+        );
+    }
+
+    #[test]
+    fn modifier_transitions_cover_both_sides_and_precede_new_keys() {
+        let previous = report(0, &[]);
+        let next = report(0xFF, &[0x04]);
+        let transitions = CGEventKeyboardBackend::keyboard_transitions(&previous, &next);
+
+        assert_eq!(transitions.len(), 9);
+        assert_eq!(
+            transitions[..8]
+                .iter()
+                .map(|event| event.virtual_key)
+                .collect::<Vec<_>>(),
+            MODIFIER_VIRTUAL_KEYS
+        );
+        assert!(transitions[..8].iter().all(|event| event.key_down));
+        assert_eq!(
+            transitions[8],
+            transition(
+                0x00,
+                true,
+                K_CG_EVENT_FLAG_MASK_CONTROL
+                    | K_CG_EVENT_FLAG_MASK_SHIFT
+                    | K_CG_EVENT_FLAG_MASK_ALTERNATE
+                    | K_CG_EVENT_FLAG_MASK_COMMAND
+            )
+        );
+    }
+
+    #[test]
+    fn zero_report_releases_held_keys_then_modifiers() {
+        let previous = report(0x03, &[0x04, 0x05]);
+        let released = report(0, &[]);
+        let control_and_shift = K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_SHIFT;
+
+        assert_eq!(
+            CGEventKeyboardBackend::keyboard_transitions(&previous, &released),
+            vec![
+                transition(0x00, false, control_and_shift),
+                transition(0x0B, false, control_and_shift),
+                transition(0x3B, false, K_CG_EVENT_FLAG_MASK_SHIFT),
+                transition(0x38, false, 0),
+            ]
+        );
+    }
 }

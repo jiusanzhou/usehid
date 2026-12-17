@@ -1,182 +1,101 @@
-# useHID Go Bindings
+# useHID Go bindings 0.2.0
 
-[![Go Reference](https://pkg.go.dev/badge/go.zoe.im/usehid.svg)](https://pkg.go.dev/go.zoe.im/usehid)
+Go bindings for the `usehid_core::AgentHID` Agent v1 JSON API. The native C ABI
+is provided by the sibling `usehid-ffi` Rust static library.
 
-Cross-platform virtual HID device library for Go. Control mouse, keyboard, and gamepad programmatically.
+## Build from source
 
-## Installation
+A Rust toolchain, Go 1.21 or later, CGO, and the platform C toolchain are
+required. Build the static library from the repository root, then tell CGO
+where to discover `libusehid_ffi.a` (or `usehid_ffi.lib` on Windows):
 
-```bash
-go get go.zoe.im/usehid@latest
+```sh
+cargo build --release -p usehid-ffi
+
+cd usehid-go
+CGO_ENABLED=1 CGO_LDFLAGS="-L/path/to/usehid/target/release ${CGO_LDFLAGS}" go test ./...
+CGO_ENABLED=1 CGO_LDFLAGS="-L/path/to/usehid/target/release ${CGO_LDFLAGS}" go build ./...
 ```
 
-## Quick Start
+`-lusehid_ffi` is supplied by the package; the caller supplies the target
+library directory through `CGO_LDFLAGS`. This also supports non-release and
+cross-target build directories. Binary library artifacts are not included in
+this repository. The package adds the required native system libraries and
+macOS frameworks.
+
+## Usage
 
 ```go
 package main
 
 import (
+    "fmt"
+    "log"
+
     usehid "go.zoe.im/usehid"
 )
 
 func main() {
-    // Create AgentHID for AI agent usage
-    agent := usehid.NewAgentHID()
+    agent, err := usehid.NewAgentHID()
+    if err != nil {
+        log.Fatal(err)
+    }
     defer agent.Close()
 
-    // Mouse operations
-    agent.Execute(map[string]interface{}{
-        "action": "mouse_move",
-        "x":      100,
-        "y":      50,
+    result, err := agent.Execute(map[string]any{
+        "action": "failsafe_status",
     })
+    if err != nil {
+        log.Fatal(err) // transport/lifecycle failure
+    }
+    fmt.Printf("success=%v error=%s enabled=%v\n", result.Success, result.Error, result.Enabled)
 
-    agent.Execute(map[string]interface{}{
-        "action": "mouse_click",
-        "button": "left",
-    })
-
-    agent.Execute(map[string]interface{}{
-        "action": "mouse_scroll",
-        "delta":  -3, // scroll down
-    })
-
-    // Keyboard operations
-    agent.Execute(map[string]interface{}{
-        "action": "type",
-        "text":   "Hello, World!",
-    })
-
-    agent.Execute(map[string]interface{}{
-        "action": "key_press",
-        "key":    "enter",
-    })
-
-    agent.Execute(map[string]interface{}{
-        "action":    "key_combo",
-        "modifiers": []string{"ctrl"},
-        "key":       "s",
-    })
+    // Raw JSON uses exactly the same core Agent v1 contract.
+    result, err = agent.ExecuteJSON(`{"action":"not_an_action"}`)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Printf("success=%v error=%s message=%s\n", result.Success, result.Error, result.Message)
 }
 ```
 
-## API Reference
+`AgentResult.Error` is an action error code from the core JSON contract. A Go
+`error` instead means request marshaling, native FFI, response decoding, ABI
+compatibility, or handle lifecycle failure. See the repository's
+`fixtures/agent/v1/contract.json` for the shared action contract cases.
 
-### Mouse Actions
+`AgentResult` retains display and capture data through `Displays`, `DisplayInfo`,
+`Capture`, and `CaptureMetadata`. `Matches`, `ImageMatch`, and `Diagnostics`
+retain multi-scale matching results and action-specific counters. Wait diagnostics
+use `Attempts`/`ElapsedMs`; pure `validate` responses use `Valid`. `WindowInfo.DisplayID`
+is optional and uses the same global logical coordinate model as `DisplayInfo.Bounds`.
+Timeout responses use `AgentResult.Error == "timeout"`; the C ABI remains version 1.
 
-| Action | Parameters | Description |
-|--------|------------|-------------|
-| `mouse_move` | `x`, `y` | Move by relative offset |
-| `mouse_click` | `button?` | Click (left/right/middle) |
-| `mouse_double_click` | `button?` | Double click |
-| `mouse_down` | `button?` | Press button |
-| `mouse_up` | `button?` | Release button |
-| `mouse_scroll` | `delta` | Scroll wheel (+up/-down) |
+The State + Action engine is exposed through typed `Capabilities`, `Preflight`, `Snapshot`, `Receipt`, and `Cancel` fields, together with observation scopes and act precondition/verification DTOs. Optional scalar values and snapshot slices use pointers where omitted differs from zero, false, or empty. Another goroutine can execute `{"action":"cancel","action_id":"..."}` while an `act` is active, including on the same Go handle; the C fast path signals cancellation without waiting for the core agent mutex. Cancellation remains process-local and cooperative.
 
-### Keyboard Actions
+`Close` is idempotent. `Execute`/`ExecuteJSON` and `Close` are concurrency-safe:
+close waits for active native calls, and calls after close return `ErrClosed`.
+Execution on one agent is serialized by the Rust core.
 
-| Action | Parameters | Description |
-|--------|------------|-------------|
-| `type` | `text` | Type a string |
-| `key_press` | `key` | Press and release key |
-| `key_down` | `key` | Press key |
-| `key_up` | `key` | Release key |
-| `key_combo` | `modifiers[]`, `key` | Key combination |
+## C handle lifetime
 
-**Modifiers:** `ctrl`, `shift`, `alt`, `cmd`/`meta`/`win`
+Direct C users should read `../usehid-ffi/include/usehid.h`. In brief, handles
+must be closed exactly once and must not be used afterward. C callers must
+synchronize close with all other handle operations; the Go wrapper adds this
+synchronization. Every returned response string must be copied if needed and
+then freed exactly once with `usehid_agent_string_free` from the same library.
+Go copies the response before freeing it.
 
-**Keys:** `a-z`, `0-9`, `enter`, `escape`, `backspace`, `tab`, `space`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, `delete`, `insert`, `f1-f12`
+Only tests that validate requests or query failsafe state are included here;
+the test suite does not perform real input, screenshots, or desktop changes.
 
-### Gamepad Actions
+## Platform support
 
-| Action | Parameters | Description |
-|--------|------------|-------------|
-| `gamepad_press` | `button` | Press button |
-| `gamepad_release` | `button` | Release button |
-| `gamepad_left_stick` | `x`, `y` | Left stick (0-255) |
-| `gamepad_right_stick` | `x`, `y` | Right stick (0-255) |
-| `gamepad_triggers` | `left`, `right` | Triggers (0-255) |
-
-## Direct Device Control
-
-```go
-package main
-
-import (
-    usehid "go.zoe.im/usehid"
-)
-
-func main() {
-    // Mouse
-    mouse := usehid.NewMouse()
-    defer mouse.Close()
-    
-    mouse.MoveBy(100, 50)
-    mouse.Click(usehid.ButtonLeft)
-    mouse.DoubleClick(usehid.ButtonLeft)
-    mouse.Scroll(-3)
-
-    // Keyboard
-    keyboard := usehid.NewKeyboard()
-    defer keyboard.Close()
-    
-    keyboard.TypeText("Hello!")
-    keyboard.Press("enter")
-    keyboard.Combo([]string{"ctrl"}, "c")
-
-    // Gamepad
-    gamepad := usehid.NewGamepad()
-    defer gamepad.Close()
-    
-    gamepad.Press("a")
-    gamepad.SetLeftStick(128, 0)  // center-up
-    gamepad.SetTriggers(255, 0)   // full left trigger
-}
-```
-
-## Platform Support
-
-| Platform | Mouse | Keyboard | Gamepad | Backend |
-|----------|:-----:|:--------:|:-------:|---------|
-| **macOS** | ✅ | ✅ | ⚠️ | CGEvent |
-| **Linux** | ✅ | ✅ | ✅ | uhid |
-| **Windows** | ✅ | ✅ | ⚠️ | SendInput |
-
-## Permissions
-
-### macOS
-Requires **Accessibility** permission:
-System Preferences → Security & Privacy → Privacy → Accessibility
-
-### Linux
-Requires access to `/dev/uhid`:
-```bash
-sudo chmod 666 /dev/uhid
-```
-
-### Windows
-No special permissions required.
-
-## Building from Source
-
-Requires the useHID Rust library:
-
-```bash
-# Build Rust library
-cd usehid
-cargo build --release
-
-# Build Go package
-cd usehid-go
-CGO_ENABLED=1 go build
-```
+The binding builds on macOS, Linux, and Windows with the corresponding native
+Rust/Go toolchains. Native accessibility and input permissions remain subject
+to the core library's platform requirements. This package does not bypass OS
+permissions.
 
 ## License
 
-MIT - see [LICENSE](../LICENSE)
-
-## Links
-
-- [GitHub Repository](https://github.com/jiusanzhou/usehid)
-- [Rust Crate (usehid)](https://crates.io/crates/usehid)
-- [Documentation](https://pkg.go.dev/go.zoe.im/usehid)
+MIT; see [LICENSE](../LICENSE).

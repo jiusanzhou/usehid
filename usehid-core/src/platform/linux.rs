@@ -4,10 +4,9 @@
 
 use super::HidBackend;
 use crate::error::{Error, Result};
-use crate::hid::{KEYBOARD_REPORT_DESCRIPTOR, MOUSE_REPORT_DESCRIPTOR, GAMEPAD_REPORT_DESCRIPTOR};
+use crate::hid::{GAMEPAD_REPORT_DESCRIPTOR, KEYBOARD_REPORT_DESCRIPTOR, MOUSE_REPORT_DESCRIPTOR};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::io::AsRawFd;
 
 // UHID event types
 const UHID_CREATE2: u32 = 11;
@@ -56,8 +55,15 @@ impl LinuxUhidBackend {
             .read(true)
             .write(true)
             .open("/dev/uhid")
-            .map_err(|e| Error::CreateFailed(format!("Failed to open /dev/uhid: {}. Try running as root or add user to 'input' group.", e)))?;
-        
+            .map_err(|error| {
+                let message = format!("Failed to open /dev/uhid: {error}. Try running as root or add user to 'input' group.");
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    Error::PermissionDenied(message)
+                } else {
+                    Error::CreateFailed(message)
+                }
+            })?;
+
         // Create UHID device
         let mut create = UhidCreate2 {
             name: [0; 128],
@@ -71,22 +77,22 @@ impl LinuxUhidBackend {
             country: 0,
             rd_data: [0; 4096],
         };
-        
+
         // Copy name
         let name_bytes = name.as_bytes();
         let name_len = name_bytes.len().min(127);
         create.name[..name_len].copy_from_slice(&name_bytes[..name_len]);
-        
+
         // Copy report descriptor
         let rd_len = report_descriptor.len().min(4096);
         create.rd_data[..rd_len].copy_from_slice(&report_descriptor[..rd_len]);
-        
+
         // Create event
         let mut event = UhidEvent {
             event_type: UHID_CREATE2,
             data: [0; 4380],
         };
-        
+
         // Copy create struct to event data
         unsafe {
             let create_ptr = &create as *const UhidCreate2 as *const u8;
@@ -97,7 +103,7 @@ impl LinuxUhidBackend {
                 create_size.min(event.data.len()),
             );
         }
-        
+
         // Write event
         let event_bytes = unsafe {
             std::slice::from_raw_parts(
@@ -105,11 +111,11 @@ impl LinuxUhidBackend {
                 std::mem::size_of::<UhidEvent>(),
             )
         };
-        
+
         let mut f = file.try_clone()?;
         f.write_all(event_bytes)
             .map_err(|e| Error::CreateFailed(format!("Failed to create UHID device: {}", e)))?;
-        
+
         Ok(Self { file })
     }
 }
@@ -120,15 +126,15 @@ impl HidBackend for LinuxUhidBackend {
             size: report.len() as u16,
             data: [0; 4096],
         };
-        
+
         let len = report.len().min(4096);
         input.data[..len].copy_from_slice(&report[..len]);
-        
+
         let mut event = UhidEvent {
             event_type: UHID_INPUT2,
             data: [0; 4380],
         };
-        
+
         unsafe {
             let input_ptr = &input as *const UhidInput2 as *const u8;
             let input_size = std::mem::size_of::<UhidInput2>();
@@ -138,37 +144,37 @@ impl HidBackend for LinuxUhidBackend {
                 input_size.min(event.data.len()),
             );
         }
-        
+
         let event_bytes = unsafe {
             std::slice::from_raw_parts(
                 &event as *const UhidEvent as *const u8,
                 std::mem::size_of::<UhidEvent>(),
             )
         };
-        
+
         let mut f = self.file.try_clone()?;
         f.write_all(event_bytes)
             .map_err(|e| Error::SendFailed(format!("Failed to send UHID report: {}", e)))?;
-        
+
         Ok(())
     }
-    
+
     fn destroy(self: Box<Self>) -> Result<()> {
         let event = UhidEvent {
             event_type: UHID_DESTROY,
             data: [0; 4380],
         };
-        
+
         let event_bytes = unsafe {
             std::slice::from_raw_parts(
                 &event as *const UhidEvent as *const u8,
                 std::mem::size_of::<UhidEvent>(),
             )
         };
-        
+
         let mut f = self.file.try_clone()?;
         f.write_all(event_bytes).ok(); // Best effort
-        
+
         Ok(())
     }
 }

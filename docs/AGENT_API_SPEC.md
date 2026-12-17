@@ -24,12 +24,203 @@
 ### 响应
 
 ```json
+// 成功；error 字段始终存在且为 null
+{
+  "success": true,
+  "error": null
+  // 其他返回字段...
+}
+
+// 失败；message 是供诊断使用的描述，不作为程序分支依据
+{
+  "success": false,
+  "error": "invalid_params",
+  "message": "Unknown field 'extra' for action 'click'"
+}
+```
+
+稳定错误码：`invalid_json`、`invalid_params`、`unsupported_action`、`unsupported_platform`、`unsupported_character`、`permission_denied`、`target_not_found`、`target_stale`、`cancelled`、`busy`、`verification_failed`、`failsafe_triggered`、`backend_error`、`timeout`。语法错误使用 `invalid_json`；字段缺失、类型/范围错误、未知字段和非法枚举值使用 `invalid_params`；只有确定性等待条件在 deadline 前未出现时使用 `timeout`。
+
+所有实现都必须严格校验请求，未知字段不能被忽略。`x`/`y` 坐标若提供必须成对出现，坐标使用 Desktop 逻辑屏幕坐标。
+
+### 执行模型与兼容名
+
+当前 Rust、CLI 和 Python 入口为**同步阻塞**调用；每次调用返回后操作已完成或已失败，不支持异步任务句柄。动画、输入间隔和长按都会阻塞当前线程。
+
+Desktop 的规范短名为 `move`、`move_to`、`click`、`double_click`、`scroll`、`drag`、`drag_to`。Agent v1 生命周期内保留对应旧名 `mouse_move`、`mouse_move_to`、`mouse_click`、`mouse_double_click`、`mouse_scroll`、`mouse_drag`、`mouse_drag_to`。`mouse_down`、`mouse_up`、`key_down`、`key_up` 等没有额外短名。
+
+### validate - 无副作用静态校验
+
+唯一请求形式为：
+
+```json
+{"action": "validate", "request": {"action": "click", "x": 100, "y": 200}}
+```
+
+有效嵌套请求返回 `{"success":true,"error":null,"valid:true}`。无效请求返回 `success:false`、`valid:false` 以及正常执行会得到的同一稳定错误码和诊断消息。拒绝嵌套 `validate`，不提供全局 `dry_run`。
+
+`validate` 与正常执行共用严格 JSON 解析、兼容名归一化、静态语义检查和模板/mask PNG 准备，但不会执行动作。它不会创建输入设备、查询屏幕或光标、截图、枚举窗口/AX、修改 failsafe 状态或 sleep。因此可以用它预检输入、窗口、截图、匹配和等待请求；有效结果不表示运行时权限、目标窗口或图像当前可用。
+
+---
+
+## State + Action 引擎
+
+`capabilities`、`preflight`、`observe`、`act` 和 `cancel` 是 Desktop 的引擎控制动作。它们沿用同一个同步 `execute_json` 入口和严格 JSON 规则；`preflight.request` 与 `act.request` 只能包含旧可执行动作，不能嵌套 `validate`、`capabilities`、`preflight`、`observe`、`act` 或 `cancel`。这些新动作的 schema 可以放入 `validate.request` 做纯静态校验。
+
+### capabilities - 运行期能力与权限
+
+```json
+{"action": "capabilities"}
+```
+
+```json
 {
   "success": true,
   "error": null,
-  // 其他返回字段...
+  "capabilities": {
+    "agent_contract_version": 1,
+    "state_schema_version": 1,
+    "platform": "macos",
+    "features": {
+      "mouse": {
+        "supported": true,
+        "status": "available",
+        "backend": "iohid_user_device",
+        "permission": "granted"
+      }
+    }
+  }
 }
 ```
+
+`features` 包含 `mouse`、`keyboard`、`gamepad`、`displays`、`cursor`、`window_read`、`window_write`、`accessibility` 和 `capture`。`supported` 表示编译/平台支持，`status` 为 `available|unavailable|unknown`，`permission` 为 `granted|denied|not_required|unknown|not_applicable`；可选 `backend` 和 `detail` 提供诊断。单项不可用不会使整个 `capabilities` 调用失败。
+
+CGWindow 可读不代表 AX 可写，gamepad 也不从 mouse/keyboard 推断。macOS 使用不弹窗的 AX trust 和 screen-recording 检查；HID 探测只创建并销毁零状态后端，不发送 input report。后端名包括 `iohid_user_device` 和 `cgevent`。没有可信探测时返回 `unknown`，不能将权限未知写成已授权。
+
+### preflight - 静态校验后的运行期预检
+
+```json
+{"action": "preflight", "request": {"action": "window_move", "id": "42", "x": 100, "y": 120}}
+```
+
+```json
+{
+  "success": true,
+  "error": null,
+  "preflight": {
+    "ready": true,
+    "checks": [
+      {"check": "schema", "status": "passed"},
+      {"check": "capability.window_write", "status": "passed"},
+      {"check": "target.window", "status": "passed"}
+    ]
+  }
+}
+```
+
+checks 按 schema、capabilities、target 的顺序返回，状态为 `passed|failed|unknown|not_run`。静态校验失败时只返回 schema check，不查询权限、设备、显示器或窗口。运行期预检不发送输入、不修改窗口，也不为图像请求实际 capture/match；`wait_for_window` 不要求目标在预检时已经存在。`ready:false` 表示存在确定失败；`unknown` 是 advisory，目前不阻止后续 `act` 尝试。预检与执行之间桌面仍可能变化。
+
+### observe - 有作用域的状态快照
+
+```json
+{
+  "action": "observe",
+  "scope": {
+    "displays": true,
+    "windows": true,
+    "cursor": true,
+    "accessibility": {"depth": 3, "max_elements": 256, "app": "Python"},
+    "capture": {"region": {"x": 100, "y": 100, "width": 640, "height": 480}, "max_bytes": 8388608}
+  }
+}
+```
+
+默认只读取 displays、windows 和 cursor；AX 与 capture 必须 opt-in。capture 必须且只能选择当前 `display` ID 或全局逻辑 `region`，不提供默认全屏。AX depth 为 1–8、默认 3，`max_elements` 为 1–1000、默认 256，返回 `tree` 和真实节点被省略时的 `truncated:true`。capture 默认最多 8 MiB，允许上限 16 MiB；超限返回组件错误，不返回图像，也不静默缩放。
+
+```json
+{
+  "success": true,
+  "error": null,
+  "snapshot": {
+    "schema_version": 1,
+    "state_version": 7,
+    "timestamp_ms": 1250,
+    "requested_scope": {"displays": true, "windows": true, "cursor": true},
+    "effective_scope": {"displays": true, "windows": true, "cursor": true, "accessibility": false, "capture": false},
+    "displays": [],
+    "windows": [],
+    "cursor": {"x": 100, "y": 200},
+    "errors": []
+  }
+}
+```
+
+查询顺序固定为 displays → windows → cursor → accessibility → capture。各组件独立读取，**不是同一时刻的原子桌面快照**。失败组件的字段省略并增加 `errors`，不能伪造成空数组或空树；部分成功时 `success:true`，全部失败时 `success:false` 且仍返回 snapshot。`capture` 包含 `metadata` 与 Base64 PNG `data`。
+
+`timestamp_ms` 从 AgentHID 创建时的单调时钟起算，不是 Unix 时间。`state_version` 是每个 AgentHID 实例的 checked u64 revision，不是全局桌面版本，也不证明其他进程没有改动桌面。每次完成 observe 增加一次；旧 mutation 和通过前置条件的 act mutation 也增加。静态校验、busy、权限或 precondition 失败不增加。
+
+### act - 前置条件、提交回执和验证
+
+```json
+{
+  "action": "act",
+  "action_id": "fixture-move-7f3c",
+  "request": {"action": "window_move", "id": "42", "x": 160, "y": 140},
+  "preconditions": {
+    "state_version": 7,
+    "window": {"id": "42", "title": "useHID Fixture", "app": "Python", "bounds": {"x": 100, "y": 100, "width": 500, "height": 340}}
+  },
+  "verify": {
+    "window": {"id": "42", "exists": true, "bounds": {"x": 160, "y": 140, "width": 500, "height": 340}},
+    "timeout_ms": 1000,
+    "poll_interval_ms": 50
+  }
+}
+```
+
+`action_id` 为 1–128 个 ASCII 字母、数字、`.`、`_`、`:`、`-`，只用于关联和取消，**不是幂等键**；活动 ID 不能重复。window precondition 必须搭配 window request 并包含当前 native `id`，title/app/bounds 可选且精确比较。目标不存在返回 `target_not_found`，revision、属性或请求/precondition 目标不一致返回 `target_stale`。act 在执行前把窗口 selector 固定为当前 native ID；native ID 可能被操作系统复用，检查与系统调用之间仍有不可避免的小竞态。
+
+```json
+{
+  "success": true,
+  "error": null,
+  "receipt": {
+    "action_id": "fixture-move-7f3c",
+    "state_version": 8,
+    "validated": true,
+    "submission": {"status": "submitted"},
+    "verification": {"status": "passed"},
+    "cleanup": {"status": "not_needed"}
+  }
+}
+```
+
+静态失败的 act 尽可能返回 `validated:false` 的 receipt。`submission.status` 为：
+
+- `not_attempted`：尚未开始提交；
+- `emitted`：HID report 或绝对鼠标移动已被后端接受；
+- `submitted`：窗口等系统 mutation 已提交成功；
+- `partial`：已有成功提交后发生失败；
+- `unknown`：第一次底层调用失败，无法确认是否提交；
+- `not_applicable`：只读 act。
+
+**`emitted/submitted` 不表示目标应用已经处理输入。** v1 `verify` 只支持窗口 presence 和 id/title/app/bounds；默认 timeout 1000 ms、poll 50 ms，零 timeout 只探测一次。`exists:false` 不能同时提供 title/app/bounds。验证未达标或查询无法完成返回 `verification_failed`，但保留 submission receipt。
+
+`verification.status` 为 `not_requested|passed|failed`，`cleanup.status` 为 `not_needed|passed|failed`。执行开始后的取消、错误、failsafe 或验证失败会 best-effort neutralize，绕过取消/failsafe 并重试一轮；cleanup 失败追加诊断，但不替换原始错误。执行前被拒绝的请求不 neutralize，也不增加 revision。成功的显式 `key_down`/`mouse_down` 保持按住，AgentHID Drop 时释放已创建设备。
+
+### cancel、并发与同步绑定边界
+
+```json
+{"action": "cancel", "action_id": "fixture-move-7f3c"}
+```
+
+```json
+{"success": true, "error": null, "cancel": {"action_id": "fixture-move-7f3c", "status": "signalled"}}
+```
+
+`cancel.status` 为 `signalled|already_signalled|not_active`。取消仅对当前进程内活动 act 生效，是协作式 checkpoint 语义：不杀线程，不强制中断 OS 调用，不 retroactively 修改已完成 receipt，未注册 ID 也不会保留给未来动作。独立 CLI 进程之间不能互相取消。
+
+所有 legacy 和 act mutation 共用进程内 nonblocking gate；第二个 mutation 返回 `busy`，read-only 和 cancel 不等待 gate。不同进程不共享 gate 或 registry。Rust 同实例仍受 `&mut` 限制；Python core 执行期间释放 GIL，可由另一线程/句柄取消；Go 可由另一 goroutine 取消；C ABI v1 在同一句柄 mutex 内为严格 cancel 请求提供锁前 fast path，导出符号和 opaque layout 不变。Node `executeJson` 仍同步阻塞 event loop，取消需要 worker thread/第二句柄；本轮没有新增 async API。
 
 ---
 
@@ -42,7 +233,7 @@
 {"action": "size"}
 
 // 响应
-{"success": true, "width": 1920, "height": 1080}
+{"success": true, "error": null, "width": 1920, "height": 1080}
 ```
 
 ### position - 获取当前触点/鼠标位置
@@ -52,10 +243,10 @@
 {"action": "position"}
 
 // 响应 (Desktop)
-{"success": true, "x": 100, "y": 200}
+{"success": true, "error": null, "x": 100, "y": 200}
 
 // 响应 (Android - 返回最后触点位置，可能为 null)
-{"success": true, "x": null, "y": null}
+{"success": true, "error": null, "x": null, "y": null}
 ```
 
 ---
@@ -95,7 +286,9 @@
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| duration | number | 500 | 按住时长 (ms) |
+| duration | number | 500 | 按住时长 (ms)，必须为非负整数 |
+
+Desktop 上 `click`/`double_click`/`long_click` 若带坐标，会先移动到该坐标再使用指定按钮操作；不带坐标时在当前位置操作。Android 必须提供坐标，且不接受 `button`。
 
 ---
 
@@ -137,7 +330,9 @@
 |------|------|------|------|
 | x1, y1 | number | 是 | 起点 |
 | x2, y2 | number | 是 | 终点 |
-| duration | number | 否 | 滑动时长 (ms) |
+| duration | number | 否 | 滑动时长 (ms)，Desktop 默认 300 |
+
+Desktop 将 `swipe` 实现为左键按下、从起点移动到终点、释放左键；移动或失败清理路径都会尝试释放按键。
 
 ### swipe_up / swipe_down / swipe_left / swipe_right
 
@@ -147,6 +342,8 @@
 {"action": "swipe_left"}
 {"action": "swipe_right"}
 ```
+
+Desktop 以屏幕中心为轴，在 25% 与 75% 屏幕宽度/高度之间执行对应方向的滑动；Android 的具体起止点由实现端定义。
 
 ### drag - 拖拽 (Desktop)
 
@@ -246,6 +443,7 @@
 // 响应
 {
   "success": true,
+  "error": null,
   "package": "com.example.app",
   "activity": "MainActivity",
   "elements": [
@@ -281,7 +479,7 @@
 {"action": "failsafe_status"}
 
 // 响应
-{"success": true, "enabled": true, "triggered": false}
+{"success": true, "error": null, "enabled": true, "triggered": false}
 ```
 
 ### failsafe_enable / failsafe_disable
@@ -322,19 +520,171 @@
 | recents | ❌ | ✅ | |
 | dump_ui | ❌ | ✅ | |
 | find_and_click | ❌ | ✅ | |
+| find_image | ✅ | ❌ | Desktop 多尺度灰度模板匹配 |
+| wait_for_window/image/element | ✅ | ❌ | Desktop 同步只读确定性等待 |
+| validate | ✅ | ❌ | Desktop 无副作用静态校验 |
+| capabilities / preflight | ✅ | ❌ | Desktop 能力、权限与运行期预检 |
+| observe | ✅ | ❌ | Desktop 有作用域、非原子状态快照 |
+| act / cancel | ✅ | ❌ | Desktop 前置条件、回执、验证与协作取消 |
+| display_list | ✅ | ❌ | Desktop 活动显示器枚举 |
+| window_list | ✅ | ❌ | Desktop 原生窗口枚举 |
+| window_focus/minimize/maximize/move/resize/close | ✅ | ❌ | 会改变桌面状态 |
 | failsafe_* | ✅ | ✅ | |
 
 ---
 
+## Desktop 扩展动作
+
+以下动作仅属于 useHID Desktop，不属于 Desktop/Android 通用子集：`capabilities`、`preflight`、`observe`、`act`、`cancel`、`display_list`、`screenshot`、`screenshot_region`、`find_image`、`wait_for_*`、`validate`、`window_*`、`get_ui_tree`、`find_ui_element` 和 `gamepad_*`。截图的 `data` 为 Base64 PNG；Accessibility 和窗口操作的可用性取决于操作系统权限和后端支持。
+
+### display_list - 枚举活动显示器
+
+```json
+{"action": "display_list"}
+```
+
+```json
+{
+  "success": true,
+  "error": null,
+  "displays": [
+    {"id": "1234", "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}, "primary": true},
+    {"id": "5678", "bounds": {"x": -2560, "y": -200, "width": 2560, "height": 1440}, "primary": false}
+  ]
+}
+```
+
+`id` 是当前显示拓扑下的不透明原生字符串，不是数组下标，也不保证跨拓扑变化或跨平台稳定。`bounds` 使用全局逻辑桌面坐标，允许负 origin。macOS 使用十进制 `CGDirectDisplayID`，Windows 使用 monitor device name，Linux X11 使用 XRandR output name；无可用 RANDR 信息时回退为 `root`。
+
+### screenshot - 截图与 capture metadata
+
+```json
+{"action": "screenshot"}
+{"action": "screenshot", "display": "1234"}
+```
+
+成功结果包含 Base64 PNG `data` 和实际捕获信息：
+
+```json
+{
+  "success": true,
+  "error": null,
+  "data": "BASE64_PNG",
+  "capture": {
+    "display_id": "1234",
+    "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+    "pixel_width": 3840,
+    "pixel_height": 2160
+  }
+}
+```
+
+显式 `display` 必须是非空的当前显示器 ID。未指定时保留平台旧行为：macOS/Windows 捕获主屏，Linux X11 捕获 root 虚拟桌面。`size()` 的旧平台语义不变。`screenshot_region` 的矩形始终使用全局逻辑坐标，不是 display-relative 坐标；跨屏 region 无法可靠对应单屏时省略 `display_id`。所有截图和匹配结果只根据实际 `capture.bounds` 与 PNG 像素尺寸换算，X/Y 缩放比例可以不同。
+
+### find_image - 截图内模板匹配
+
+```json
+// 在主屏幕截图中匹配，threshold 默认 0.8
+{"action": "find_image", "template": "BASE64_PNG", "threshold": 0.9}
+
+// 仅在指定全局逻辑桌面区域内搜索
+{"action": "find_image", "template": "BASE64_PNG", "region": {"x": 100, "y": 50, "width": 800, "height": 600}}
+
+// 仅在指定显示器内搜索；display 与 region 互斥
+{"action": "find_image", "template": "BASE64_PNG", "display": "1234"}
+
+// 匹配成功；x/y 是模板左上角的逻辑屏幕坐标，并附带实际 capture metadata
+{"success": true, "error": null, "found": true, "x": 320, "y": 180, "width": 48, "height": 24, "score": 0.98, "capture": {"display_id": "1234", "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}, "pixel_width": 3840, "pixel_height": 2160}}
+
+// 多尺度、独立 mask、多候选与 opt-in diagnostics
+{"action": "find_image", "template": "BASE64_PNG", "mask": "BASE64_MASK_PNG", "scales": [0.75, 1.0, 1.5], "max_matches": 5, "nms_threshold": 0.3, "diagnostics": true}
+
+// 没有超过阈值的匹配
+{"success": true, "error": null, "found": false}
+```
+
+`template` 必须是 Base64 编码的 PNG。默认仍为 scale 1、threshold 0.8、灰度 NCC、单最佳结果，模板 alpha 继续被忽略，相同得分保留最左上方结果。`threshold` 必须在 `0.0..=1.0` 内，`region` 的宽高必须大于零，`display` 不能为空且不能与 `region` 同时提供。
+
+`scales` 含 1–16 个有限值，每个在 `0.1..=8.0` 内。模板和 mask 使用确定性的双线性缩放；scale 1 直接复用原 raster，相同缩放后尺寸的尺度只计算一次并保留最早输入的 scale。`mask` 是独立 Base64 PNG，尺寸必须等于原模板，灰度 0 排除、非 0 包含，全零 mask 或缩放后全零 mask 返回 `invalid_params`。mask 不使用 alpha 作为额外权重，也不改变旧模板 alpha 的处理方式。
+
+`max_matches` 为 1–100。大于 1 时增加 `matches` 数组，每项包含 `x/y/width/height/score/scale`，第一项与旧顶层最佳字段一致；无匹配时 `found:false` 且 `matches` 为空。候选按 score 降序、y/x、原 scale 输入顺序排序，在截图像素坐标中执行 NMS；IoU **严格大于** `nms_threshold`（默认 0.3，范围 0–1）才抑制，等于阈值保留。`diagnostics:true` 增加有限整数 `scales_attempted` 和 `candidates_evaluated`。
+
+资源限制：template/mask 各自解码后的 Base64 payload 最多 16 MiB、最多 1600 万像素；source 最多 6400 万像素；threshold-passing candidates 最多 100000；扩展路径最多 5 亿估算 template-pixel visits。静态非法或超限请求在 capture 前失败，source 限制在 capture 后、匹配前失败。旧无 mask、单尺度、best-only 路径保留原算法和工作量兼容，不因新预算突然拒绝旧请求。
+
+返回坐标只按实际 capture metadata 中的逻辑 bounds 与 PNG 像素尺寸换算，并加上捕获原点；不会把截图像素与另一次独立屏幕尺寸查询拼接。macOS Retina 下屏幕查询使用逻辑点，截图可能包含更高密度的物理像素。
+
+### wait_for_window / wait_for_element / wait_for_image - 同步确定性等待
+
+```json
+{"action": "wait_for_window", "id": "1234", "timeout_ms": 5000, "poll_interval_ms": 100, "diagnostics": true}
+{"action": "wait_for_window", "title": "Editor"}
+{"action": "wait_for_element", "role": "AXButton", "title": "Submit"}
+{"action": "wait_for_image", "template": "BASE64_PNG", "scales": [0.75, 1.0, 1.5], "region": {"x": 0, "y": 0, "width": 800, "height": 600}}
+```
+
+三种等待都支持 `timeout_ms`（默认 5000，范围 0–300000）、`poll_interval_ms`（默认 100，范围 1–10000）和 opt-in `diagnostics`。`wait_for_window` 必须且只能提供 `id` 或 `title`；标题精确匹配，同名歧义立即返回 `invalid_params`。`wait_for_element` 复用 `find_ui_element` 的可选 `role`/`title`，任意当前匹配即成功。`wait_for_image` 复用 `find_image` 的模板、阈值、region/display、scales、mask、多候选和 NMS 参数。
+
+等待使用单调时钟并立即首探。零超时只探测一次；每轮失败后在 deadline 到达时超时，sleep 不超过剩余时间，成功或最后一次失败后无 trailing sleep。成功优先于超时。成功结果分别包含单元素 `windows`、当前非空 `elements` 或现有图像匹配字段。超时返回 `success:false`、`error:"timeout"`；图像等待还包含 `found:false` 且不包含匹配坐标。权限、后端错误和同名歧义立即返回，只有条件尚未出现才重试。等待是同步只读操作，不创建 HID 设备。
+
+`diagnostics:true` 增加 `{"attempts":2,"elapsed_ms":100}`，分别记录实际探测次数和单调时钟耗时。图像模板、mask 和匹配选项只准备一次，每轮重新 capture/match；等待 diagnostics 使用 attempts/elapsed 形状，不复用单次匹配的 scales/candidates 形状。
+
+### window_list - 枚举原生窗口
+
+```json
+{"action": "window_list"}
+```
+
+```json
+{
+  "success": true,
+  "error": null,
+  "windows": [
+    {
+      "id": "1234",
+      "title": "Editor",
+      "app": "ExampleApp",
+      "bounds": {"x": 100, "y": 80, "width": 1200, "height": 800},
+      "display_id": "1234"
+    }
+  ]
+}
+```
+
+`id` 是仅在原生窗口生命周期内有效的字符串。不同平台的 ID 格式不同，不应持久化或跨平台解释。`display_id` 按窗口 bounds 与显示器的最大交集或原生 monitor 关联得到；无法可靠关联时省略，不作猜测。
+
+### window_focus / window_minimize / window_maximize / window_close
+
+```json
+{"action": "window_focus", "id": "1234"}
+{"action": "window_minimize", "title": "Editor"}
+```
+
+### window_move / window_resize
+
+```json
+{"action": "window_move", "id": "1234", "x": 100, "y": 80}
+{"action": "window_resize", "id": "1234", "width": 1200, "height": 800}
+```
+
+所有窗口操作必须且只能提供 `id` 或 `title` 之一。标题采用精确匹配；同名窗口有歧义时返回 `invalid_params`，调用方应改用 `id`。移动坐标使用逻辑桌面坐标，缩放宽高必须大于零。除只读的 `window_list` 外，窗口操作会检查 failsafe，并可能改变或关闭真实桌面窗口。macOS 的修改操作依赖 Accessibility 权限；Linux 仅支持 X11/XWayland，不承诺原生 Wayland 窗口管理。
+
+Android 专用的 `back`、`home`、`recents`、`dump_ui`、`find_and_click` 不属于 useHID Desktop 的实现范围；向 Desktop 提交这些动作会返回 `unsupported_action`。反之，Android 实现不应假定支持 Desktop 的鼠标绝对移动、按钮、组合键或截图扩展。
+
 ## 实现要求
 
-1. **统一入口**: 实现 `execute(json)` 方法
-2. **错误处理**: 不支持的 action 返回 `{"success": false, "error": "unsupported_action"}`
-3. **参数验证**: 缺少必须参数返回明确错误
-4. **异步执行**: 所有操作应支持异步
+1. **统一入口**: 实现同步 `execute_json(json)`；CLI `exec` 和批量 `run` 必须复用同一解析与校验路径。
+2. **错误处理**: 使用固定错误码与 `message`，成功时显式返回 `"error": null`。
+3. **参数验证**: 在创建输入设备前完成可静态检查的参数验证，未知字段与未知枚举值必须拒绝。
+4. **兼容策略**: Agent v1 内规范短名和已列出的 `mouse_*` 旧名语义一致。
+5. **共享合约**: Rust、CLI、Python、Node 和 Go 使用 `fixtures/agent/v1/contract.json` 做无设备回归测试。
 
 ---
 
 ## 版本历史
 
 - v1.0 (2026-02-21): 初始版本
+- v1.0 (2026-12-16): 明确同步执行、稳定错误码、严格校验、规范短名与旧名兼容策略；补齐坐标点击、长按和 Desktop 滑动语义；增加 `find_image` 与原生窗口管理动作。
+- v1.1 (2026-12-17): 增加 `display_list`、截图 `display` 选择器、实际 capture metadata、负 origin 多显示器坐标和窗口 `display_id`；`find_image` 支持显式显示器目标，并保留旧默认捕获行为。
+- v1.1 (2026-12-17): `find_image` 增加多尺度、独立 mask、多候选/NMS、diagnostics 和明确资源上限；默认单尺度单最佳结果保持兼容。
+- v1.1 (2026-12-17): 增加无副作用 `validate`、同步 `wait_for_window`/`wait_for_image`/`wait_for_element`、稳定 `timeout` 错误码和 attempts/elapsed diagnostics；C ABI 保持版本 1。
+- v1.1 (2026-12-17): 增加 State + Action 引擎控制动作 `capabilities`、`preflight`、`observe`、`act`、`cancel`，以及 scoped snapshot、session revision、preconditions、submission/verification/cleanup receipt 和进程内协作取消；旧动作、同步绑定与 C ABI v1 保持兼容。

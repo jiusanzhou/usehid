@@ -1,6 +1,7 @@
 # Build artifacts
 /target/
-/usehid-node/usehid.node
+*.node
+*.tgz
 /usehid-python/target/
 
 # IDE
@@ -24,6 +25,3 @@ dist/
 # Node
 node_modules/
 *.log
-
-# Rust
-Cargo.lock

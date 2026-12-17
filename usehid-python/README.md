@@ -11,72 +11,43 @@ Cross-platform virtual HID device library for Python.
 pip install usehid
 ```
 
+CPython 3.9–3.13 is supported. Release wheels are built separately for each interpreter on macOS, Windows, and Linux; Linux releases use manylinux. The current package does not provide a single ABI-independent wheel.
+
 ## Quick Start
 
 ```python
 from usehid import Mouse, Keyboard, AgentHID
 
-# Basic Mouse
 mouse = Mouse()
 mouse.move_by(100, 50)
 mouse.click()
 mouse.double_click("left")
-mouse.scroll(-3)  # Scroll down
+mouse.scroll(-3)
 
-# Basic Keyboard
 keyboard = Keyboard()
 keyboard.type_text("Hello, World!")
 keyboard.press("enter")
-keyboard.combo(["ctrl"], "c")  # Copy
+keyboard.combo(["ctrl"], "c")
 
-# For AI Agents
 agent = AgentHID()
-
-# Execute actions from dict
-result = agent.execute({
-    "action": "mouse_move",
-    "x": 100,
-    "y": 200
-})
-
-result = agent.execute({
-    "action": "type",
-    "text": "Hello from AI!"
-})
-
+result = agent.execute({"action": "move", "x": 100, "y": 200})
+result = agent.execute({"action": "type", "text": "Hello from AI!"})
 result = agent.execute({
     "action": "key_combo",
     "modifiers": ["ctrl", "shift"],
-    "key": "s"
+    "key": "s",
 })
 ```
 
-## Available Actions
+`AgentHID.execute()` accepts a dictionary and returns a dictionary. `AgentHID.execute_json()` accepts and returns JSON strings. Both are synchronous and block the calling thread until the operation completes or fails. Agent v1 uses canonical names such as `move`, `move_to`, `click`, `scroll`, and `drag`; corresponding `mouse_*` names remain available as compatibility aliases.
 
-### Mouse Actions
+## Agent Capabilities
 
-- `mouse_move` - Move mouse by offset (`x`, `y`)
-- `mouse_click` - Click button (`button`: "left"/"right"/"middle")
-- `mouse_double_click` - Double click
-- `mouse_down` - Press button
-- `mouse_up` - Release button
-- `mouse_scroll` - Scroll wheel (`delta`: positive=up, negative=down)
+The shared JSON API supports mouse, keyboard, gamepad, multi-display screenshots and capture metadata, Accessibility queries, failsafe controls, multi-scale/masked PNG template matching (`find_image`), and native window management (`window_*`). `wait_for_window`, `wait_for_element`, and `wait_for_image` provide synchronous read-only polling with stable `timeout` failures. `{"action":"validate","request":{...}}` performs the same static preparation without devices, desktop queries, captures, enumeration, or sleeps.
 
-### Keyboard Actions
+The State + Action engine also provides `capabilities`, runtime `preflight`, scoped `observe`, and `act` with preconditions, verification, and submission/cleanup receipts. During Agent core execution both binding methods release the GIL, so another Python thread can submit `{"action":"cancel","action_id":"..."}` through another handle. Cancellation and busy protection are process-local and cooperative; the calling thread still blocks until the operation returns. Platform permissions and backend limitations apply. Linux window management supports X11/XWayland only.
 
-- `type` - Type text (`text`)
-- `key_press` - Press and release key (`key`)
-- `key_down` - Press key
-- `key_up` - Release key
-- `key_combo` - Key combination (`modifiers`: list, `key`)
-
-### Gamepad Actions
-
-- `gamepad_press` - Press button
-- `gamepad_release` - Release button
-- `gamepad_left_stick` - Set left stick (`x`, `y`: 0-255)
-- `gamepad_right_stick` - Set right stick
-- `gamepad_triggers` - Set triggers (`left`, `right`: 0-255)
+See [the Agent API specification](../docs/AGENT_API_SPEC.md) for request/response fields, stable error codes, and platform boundaries.
 
 ## Building
 
@@ -84,6 +55,8 @@ result = agent.execute({
 cd usehid-python
 maturin develop
 ```
+
+To test the actual distribution rather than the source tree, build a wheel and install it into a fresh environment with `--no-index`. From outside the repository, run `python -I -m unittest discover -s /path/to/usehid/usehid-python/tests -p 'test_*.py'` so imports resolve to the installed wheel while the shared fixtures remain readable.
 
 ## License
 

@@ -103,6 +103,40 @@ python usehid_tool.py '{"action": "find_ui_element", "title": "Save"}'
 }
 ```
 
+### Validation and Waiting
+
+```bash
+# Preflight without moving or clicking; valid=true means static validation passed.
+python usehid_tool.py '{"action":"validate","request":{"action":"click","x":530,"y":315}}'
+
+# Prefer these over shell sleep when waiting for desktop state.
+python usehid_tool.py '{"action":"wait_for_window","title":"Editor","timeout_ms":3000}'
+python usehid_tool.py '{"action":"wait_for_element","role":"AXButton","title":"Submit"}'
+python usehid_tool.py '{"action":"wait_for_image","template":"BASE64_PNG","timeout_ms":3000}'
+```
+
+All waits are synchronous and read-only. They default to `timeout_ms:5000` and `poll_interval_ms:100`; add `diagnostics:true` for `attempts` and `elapsed_ms`. A timeout returns `success:false` with `error:"timeout"`; permissions, backend failures, and ambiguous window titles return immediately. `validate` never creates devices, queries the desktop, captures, enumerates, or sleeps.
+
+### State + Action Engine
+
+```bash
+# Inspect backend and permission readiness without sending input.
+python usehid_tool.py '{"action":"capabilities"}'
+python usehid_tool.py '{"action":"preflight","request":{"action":"window_move","id":"42","x":160,"y":140}}'
+
+# Read a scoped snapshot. AX/capture are opt-in; this example does not capture.
+python usehid_tool.py '{"action":"observe","scope":{"displays":true,"windows":true,"cursor":true}}'
+
+# Execute against the observed revision and verify the resulting window state.
+python usehid_tool.py '{"action":"act","action_id":"move-fixture-1","request":{"action":"window_move","id":"42","x":160,"y":140},"preconditions":{"state_version":7},"verify":{"window":{"id":"42","exists":true}}}'
+```
+
+Use `observe.scope.accessibility` with bounded `depth`/`max_elements`, or `observe.scope.capture` with exactly one `display`/`region` and an optional byte budget when those components are needed. Snapshot components are queried independently and are not atomically consistent. `state_version` belongs to one AgentHID session.
+
+Every act returns a receipt. `emitted`/`submitted` means the backend accepted a submission, not that the target application processed it. `verification_failed` and cleanup failures can therefore remain overall failures after input was emitted; do not blindly retry because `action_id` is not an idempotency key. `target_stale` means re-observe before acting.
+
+Cancel from another thread or handle in the same process with `{"action":"cancel","action_id":"move-fixture-1"}`. Cancellation is cooperative at checkpoints and cannot interrupt an OS call already in progress. A separate CLI process cannot cancel this action. Concurrent mutations return `busy`; reads and cancel do not wait for the mutation gate.
+
 ### Common Workflows
 
 **Open application (macOS Spotlight):**
@@ -148,8 +182,19 @@ python usehid_tool.py '{"action": "mouse_click"}'
 |--------|------------|---------|-------------|
 | `size` | — | `width`, `height` | Screen dimensions |
 | `position` | — | `x`, `y` | Mouse position |
-| `screenshot` | — | `data` (base64 PNG) | Full screen capture |
-| `screenshot_region` | `x`, `y`, `width`, `height` | `data` (base64 PNG) | Region capture |
+| `display_list` | — | `displays` | Active displays and logical bounds |
+| `screenshot` | `display`? | `data`, `capture` | Default or selected display capture |
+| `screenshot_region` | `x`, `y`, `width`, `height` | `data`, `capture` | Global logical region capture |
+| `find_image` | `template`, matching options? | match fields, `capture` | Multi-scale/masked template matching |
+| `wait_for_window` | `id` or `title`, timing? | `windows` | Wait for a unique window |
+| `wait_for_element` | `role`?, `title`?, timing? | `elements` | Wait for matching UI elements |
+| `wait_for_image` | image options, timing? | match fields | Wait for an image to appear |
+| `validate` | `request` | `valid` | Pure static request validation |
+| `capabilities` | — | `capabilities` | Runtime backend and permission support |
+| `preflight` | `request` | `preflight` | Ordered runtime readiness checks |
+| `observe` | `scope`? | `snapshot` | Scoped, versioned, non-atomic state |
+| `act` | `action_id`, `request`, preconditions/verify? | `receipt` | Conditional action with verification |
+| `cancel` | `action_id` | `cancel` | Signal a process-local active act |
 | `get_ui_tree` | `depth`?, `app`? | `tree` (UIElement) | Accessibility tree |
 | `find_ui_element` | `role`?, `title`? | `elements` (UIElement[]) | Find UI elements |
 | `mouse_move` | `x`, `y`, `duration`?, `tween`? | — | Relative move |

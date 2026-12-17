@@ -12,7 +12,11 @@ fn main() {
         Ok(png_bytes) => {
             let path = "screenshot_full.png";
             std::fs::write(path, &png_bytes).expect("Failed to write file");
-            println!("Saved full screenshot to {} ({} bytes)", path, png_bytes.len());
+            println!(
+                "Saved full screenshot to {} ({} bytes)",
+                path,
+                png_bytes.len()
+            );
         }
         Err(e) => {
             eprintln!("Screenshot failed: {}", e);
@@ -25,7 +29,11 @@ fn main() {
         Ok(png_bytes) => {
             let path = "screenshot_region.png";
             std::fs::write(path, &png_bytes).expect("Failed to write file");
-            println!("Saved region screenshot to {} ({} bytes)", path, png_bytes.len());
+            println!(
+                "Saved region screenshot to {} ({} bytes)",
+                path,
+                png_bytes.len()
+            );
         }
         Err(e) => {
             eprintln!("Region screenshot failed: {}", e);
@@ -38,7 +46,10 @@ fn main() {
     let result = agent.execute_json(r#"{"action": "screenshot"}"#);
     if result.success {
         if let Some(data) = &result.data {
-            println!("Agent screenshot returned base64 data ({} chars)", data.len());
+            println!(
+                "Agent screenshot returned base64 data ({} chars)",
+                data.len()
+            );
         }
     } else {
         eprintln!("Agent screenshot failed: {:?}", result.error);

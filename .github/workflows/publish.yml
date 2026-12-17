@@ -7,15 +7,70 @@ on:
       - 'test-*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-python:
-    name: Build Python wheels
+  validate-version:
+    name: Validate release versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check package versions
+        run: python scripts/check_versions.py
+      - name: Check version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: python scripts/check_versions.py --tag "$GITHUB_REF_NAME"
+
+  test-rust:
+    name: Test Rust and CLI (${{ matrix.os }})
+    needs: validate-version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ['3.11']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test workspace
+        run: cargo test --workspace
+      - name: Compile desktop acceptance with authorization closed
+        run: cargo test -p usehid --features desktop-acceptance --test desktop_acceptance
+      - name: Build host CLI
+        run: cargo build -p usehid-cli
+      - name: Smoke test actual host CLI
+        shell: bash
+        run: |
+          CLI=target/debug/usehid
+          if [ "$RUNNER_OS" = "Windows" ]; then CLI="$CLI.exe"; fi
+          "$CLI" --help >/dev/null
+          "$CLI" exec '{"action":"failsafe_status"}'
+          "$CLI" exec '{"action":"validate","request":{"action":"click","x":10,"y":20}}'
+          if "$CLI" exec '{'; then
+            echo 'Malformed JSON unexpectedly succeeded' >&2
+            exit 1
+          fi
+
+  build-python:
+    name: Build Python wheels
+    needs: validate-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
     
     steps:
       - uses: actions/checkout@v4
@@ -31,9 +86,40 @@ jobs:
       - name: Install maturin
         run: pip install maturin
       
-      - name: Build wheel
+      - name: Build manylinux wheel (Linux)
+        if: runner.os == 'Linux'
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: usehid-python
+          manylinux: auto
+          args: --release --out ../target/wheels
+
+      - name: Build wheel (macOS and Windows)
+        if: runner.os != 'Linux'
         working-directory: usehid-python
         run: maturin build --release --out ../target/wheels
+
+      - name: Create isolated environment and install wheel
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/usehid-venv"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PYTHON="$RUNNER_TEMP/usehid-venv/Scripts/python.exe"
+          else
+            PYTHON="$RUNNER_TEMP/usehid-venv/bin/python"
+          fi
+          "$PYTHON" -m pip install --no-index --find-links=target/wheels usehid
+
+      - name: Run installed-wheel tests
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PYTHON="$RUNNER_TEMP/usehid-venv/Scripts/python.exe"
+          else
+            PYTHON="$RUNNER_TEMP/usehid-venv/bin/python"
+          fi
+          cd "$RUNNER_TEMP"
+          "$PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/usehid-python/tests" -p 'test_*.py'
       
       - name: Upload wheel
         uses: actions/upload-artifact@v4
@@ -41,11 +127,131 @@ jobs:
           name: wheel-${{ matrix.os }}-py${{ matrix.python-version }}
           path: target/wheels/*.whl
 
+  build-node:
+    name: Build Node (${{ matrix.package }})
+    needs: validate-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            package: linux-x64-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            package: win32-x64-msvc
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            package: darwin-x64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            package: darwin-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: usehid-node/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Node build tools
+        working-directory: usehid-node
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build native addon
+        working-directory: usehid-node
+        run: node scripts/build.js --target ${{ matrix.target }}
+      - name: Run native contract tests
+        working-directory: usehid-node
+        run: npm test
+      - name: Pack main and platform packages
+        working-directory: usehid-node
+        shell: bash
+        run: |
+          mkdir -p ../target/npm/main ../target/npm/native
+          npm pack "./packages/${{ matrix.package }}" --pack-destination ../target/npm/native
+          npm pack . --pack-destination ../target/npm/main
+      - name: Test offline tarball installation
+        working-directory: usehid-node
+        shell: bash
+        env:
+          INSTALL_DIR: ${{ runner.temp }}/usehid-node-install
+        run: |
+          npm install --prefix "$INSTALL_DIR" --offline --ignore-scripts --no-audit --no-fund \
+            ../target/npm/main/*.tgz ../target/npm/native/*.tgz
+          node -e 'const { AgentHID } = require(process.env.INSTALL_DIR + "/node_modules/usehid"); const agent = new AgentHID(); const result = JSON.parse(agent.executeJson("{\"action\":\"failsafe_status\"}")); agent.close(); if (!result.success) throw new Error(result.message);'
+      - name: Upload native npm package
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-native-${{ matrix.package }}
+          path: target/npm/native/*.tgz
+      - name: Upload main npm package
+        if: matrix.package == 'linux-x64-gnu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-main
+          path: target/npm/main/*.tgz
+
+  validate-artifacts:
+    name: Validate all release artifacts
+    needs: [test-rust, build-python, build-node, test-go, build-cli]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download wheels
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist/wheels
+      - name: Download native npm packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-native-*
+          merge-multiple: true
+          path: dist/npm/native
+      - name: Download main npm package
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-main
+          merge-multiple: true
+          path: dist/npm/main
+      - name: Download CLI binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: usehid-*
+          path: dist/cli
+      - name: Check artifact matrix, contents, and checksums
+        run: python -I scripts/check_release_artifacts.py --root dist
+
+  release-dry-run:
+    name: Release dry run complete
+    needs: validate-artifacts
+    if: startsWith(github.ref, 'refs/tags/test-') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'All safe tests and artifact checks passed; no registry credentials or upload permissions were used.'
+
+  release-approval:
+    name: Approve external uploads
+    needs: validate-artifacts
+    if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - run: echo "Release artifacts and tests accepted for ${GITHUB_REF_NAME}"
+
   publish-pypi:
     name: Publish to PyPI
-    needs: build-python
+    needs: release-approval
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
     permissions:
       id-token: write
       contents: read
@@ -66,7 +272,7 @@ jobs:
 
   test-publish-pypi:
     name: Test Publish (dry run)
-    needs: build-python
+    needs: validate-artifacts
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/test-')
     
@@ -86,38 +292,107 @@ jobs:
 
   publish-npm:
     name: Publish to npm
+    needs: release-approval
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
     permissions:
       contents: read
       id-token: write
 
-    steps:
-      - uses: actions/checkout@v4
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+    steps:
+      - name: Download tested native packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-native-*
+          merge-multiple: true
+          path: dist/native
+      - name: Download tested main package
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-main
+          path: dist/main
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
           registry-url: 'https://registry.npmjs.org'
+      - name: Publish native packages first
+        shell: bash
+        run: |
+          for tarball in dist/native/*.tgz; do
+            npm publish "$tarball" --access public --provenance
+          done
+      - name: Publish main package last
+        shell: bash
+        run: npm publish dist/main/*.tgz --access public --provenance
 
-      - name: Publish with provenance
-        working-directory: usehid-node
-        run: npm publish --access public --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+  test-publish-npm:
+    name: Inspect npm packages (dry run)
+    needs: validate-artifacts
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/test-')
+    steps:
+      - name: Download tested npm packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: dist/
+      - name: List npm package artifacts
+        run: |
+          echo "=== Tested npm tarballs ==="
+          ls -la dist/
+          for tarball in dist/*.tgz; do
+            echo "=== $tarball ==="
+            tar -tzf "$tarball"
+          done
 
-  build-cli:
-    name: Build CLI (${{ matrix.target }})
+  test-go:
+    name: Test Go binding (${{ matrix.target }})
+    needs: validate-version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          # CI-only GNU target matches the MinGW linker used by CGO on Windows.
+          - os: windows-latest
+            target: x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Build Rust static library
+        run: cargo build --release -p usehid-ffi --target ${{ matrix.target }}
+      - name: Run Go contract tests
+        working-directory: usehid-go
+        env:
+          CGO_LDFLAGS: -L${{ github.workspace }}/target/${{ matrix.target }}/release
+        run: go test ./...
+
+  build-cli:
+    name: Build CLI (${{ matrix.target }})
+    needs: validate-version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact: usehid-macos-arm64
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: usehid-macos-x86_64
           - os: ubuntu-latest
@@ -138,6 +413,19 @@ jobs:
       - name: Build CLI
         run: cargo build --release -p usehid-cli --target ${{ matrix.target }}
 
+      - name: Smoke test actual target binary
+        shell: bash
+        run: |
+          CLI="target/${{ matrix.target }}/release/usehid"
+          if [ "$RUNNER_OS" = "Windows" ]; then CLI="$CLI.exe"; fi
+          "$CLI" --help >/dev/null
+          "$CLI" exec '{"action":"failsafe_status"}'
+          "$CLI" exec '{"action":"validate","request":{"action":"click","x":10,"y":20}}'
+          if "$CLI" exec '{'; then
+            echo 'Malformed JSON unexpectedly succeeded' >&2
+            exit 1
+          fi
+
       - name: Upload binary (Unix)
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
@@ -154,9 +442,9 @@ jobs:
 
   release-cli:
     name: Upload CLI to GitHub Release
-    needs: build-cli
+    needs: release-approval
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
     permissions:
       contents: write
 
