@@ -99,6 +99,7 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           working-directory: usehid-python
+          python-version: ${{ matrix.python-version }}
           manylinux: auto
           before-script-linux: yum install -y libX11-devel
           args: --release --out ../target/wheels
