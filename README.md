@@ -396,6 +396,19 @@ See [the Go binding documentation](usehid-go/README.md) for importing the module
 
 ## 🧪 Examples
 
+### Practical Desktop Applications
+
+Three focused tools solve everyday desktop problems: save and restore a multi-window work layout, rescue windows lost after a display disconnect, and create a local PNG + geometry manifest for desktop bug reports. Window-changing operations are dry-run by default and require explicit native IDs plus `--execute`.
+
+```bash
+cargo run -p usehid --example workspace_layout -- list
+cargo run -p usehid --example rescue_windows -- list
+cargo run -p usehid --example capture_evidence -- \
+  --region 0 0 640 480 --output-dir desktop-evidence
+```
+
+See [the practical example guide](usehid-core/examples/README.md) for save/restore commands, display selection, failure semantics, and privacy boundaries.
+
 ### Open Chrome and Browse (Agent Test)
 
 ```bash

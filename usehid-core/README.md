@@ -64,6 +64,8 @@ The Agent v1 API also supports display enumeration and capture metadata, native 
 
 The State + Action engine adds `capabilities`, runtime `preflight`, scoped `observe`, and `act` envelopes with preconditions, submission/verification/cleanup receipts, and cooperative `cancel`. Snapshots are not atomic across components, and revisions are scoped to each `AgentHID`. All mutations share a process-local nonblocking gate. Use `AgentHID::cancel_action("action-id")` from another thread or handle; it does not borrow the executing instance. Cancellation does not interrupt an OS call already in progress. See `docs/AGENT_API_SPEC.md` for the complete contract and safety boundaries.
 
+For practical applications, see [`examples/README.md`](examples/README.md): `workspace_layout` saves and restores selected window geometry, `rescue_windows` recovers explicitly selected off-screen windows, and `capture_evidence` writes a scoped PNG plus capture-metadata manifest. Window changes are dry-run by default and require `--execute`.
+
 ### Direct Device Control
 
 ```rust

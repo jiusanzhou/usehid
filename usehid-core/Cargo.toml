@@ -109,3 +109,15 @@ path = "examples/drag_drop.rs"
 [[example]]
 name = "ui_tree"
 path = "examples/ui_tree.rs"
+
+[[example]]
+name = "workspace_layout"
+path = "examples/workspace_layout.rs"
+
+[[example]]
+name = "rescue_windows"
+path = "examples/rescue_windows.rs"
+
+[[example]]
+name = "capture_evidence"
+path = "examples/capture_evidence.rs"
