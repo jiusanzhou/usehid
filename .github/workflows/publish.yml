@@ -264,6 +264,7 @@ jobs:
     needs: release-approval
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
+    environment: release
     permissions:
       id-token: write
       contents: read
@@ -307,6 +308,7 @@ jobs:
     needs: release-approval
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') && vars.USEHID_RELEASE_READY == 'true'
+    environment: release
     permissions:
       contents: read
       id-token: write
