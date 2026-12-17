@@ -32,7 +32,7 @@ test('unsupported platforms fail clearly without trying another artifact', () =>
 test('Linux musl is not allowed to load the glibc artifact', () => {
   const script = `Object.defineProperty(process, 'platform', { value: 'linux' });` +
     `Object.defineProperty(process, 'arch', { value: 'x64' });` +
-    `process.report = undefined;` +
+    `Object.defineProperty(process, 'report', { value: undefined });` +
     `const { AgentHID } = require(${JSON.stringify(root)}); new AgentHID();`;
   const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
   assert.notEqual(result.status, 0);

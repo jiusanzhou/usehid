@@ -331,9 +331,9 @@ impl Keyboard {
     /// Press a key
     pub fn press_key(&mut self, key: Key) -> Result<()> {
         let previous = self.report;
-        for i in 0..6 {
-            if self.report.keys[i] == 0 {
-                self.report.keys[i] = key as u8;
+        for slot in &mut self.report.keys {
+            if *slot == 0 {
+                *slot = key as u8;
                 break;
             }
         }
@@ -343,9 +343,9 @@ impl Keyboard {
     /// Release a key
     pub fn release_key(&mut self, key: Key) -> Result<()> {
         let previous = self.report;
-        for i in 0..6 {
-            if self.report.keys[i] == key as u8 {
-                self.report.keys[i] = 0;
+        for slot in &mut self.report.keys {
+            if *slot == key as u8 {
+                *slot = 0;
                 break;
             }
         }

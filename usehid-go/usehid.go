@@ -11,7 +11,7 @@ package usehid
 #cgo LDFLAGS: -lusehid_ffi
 #cgo darwin LDFLAGS: -framework CoreFoundation -framework CoreGraphics -framework ApplicationServices -framework ImageIO -framework IOKit
 #cgo linux LDFLAGS: -lX11 -lpthread -ldl -lm
-#cgo windows LDFLAGS: -luser32 -lgdi32 -lole32 -lws2_32 -luserenv -lbcrypt -lntdll
+#cgo windows LDFLAGS: -luser32 -lgdi32 -lole32 -loleaut32 -lpropsys -lruntimeobject -lsynchronization -lws2_32 -luserenv -lbcrypt -lntdll
 
 #include <stdlib.h>
 #include "usehid.h"

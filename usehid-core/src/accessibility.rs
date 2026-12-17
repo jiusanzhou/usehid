@@ -47,6 +47,7 @@ const DEFAULT_OBSERVED_MAX_ELEMENTS: usize = 200;
 struct UITreeOptions {
     depth: u32,
     max_elements: usize,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     app: Option<String>,
 }
 
@@ -68,6 +69,7 @@ impl UITreeOptions {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug)]
 struct TraversalState {
     max_elements: usize,
@@ -75,6 +77,7 @@ struct TraversalState {
     truncated: bool,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl TraversalState {
     fn new(max_elements: usize) -> Self {
         Self {
@@ -86,6 +89,7 @@ impl TraversalState {
 }
 
 /// Build a preorder UI tree without materializing nodes outside either budget.
+#[cfg(any(target_os = "macos", test))]
 fn build_bounded_tree<N, R, C>(
     node: &N,
     current_depth: u32,
