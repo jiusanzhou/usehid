@@ -312,7 +312,7 @@ jobs:
       id-token: write
 
     env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
     steps:
       - name: Download tested native packages
@@ -330,7 +330,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@latest
+      - name: Configure token authentication when provided
+        if: env.NPM_AUTH_TOKEN != ''
+        run: npm config set //registry.npmjs.org/:_authToken "$NPM_AUTH_TOKEN"
       - name: Publish native packages first
         shell: bash
         run: |

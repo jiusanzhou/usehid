@@ -36,6 +36,6 @@ Normal contract tests and release dry runs do not capture or mutate a desktop. T
 
 ## External uploads
 
-PyPI, npm, and GitHub Release uploads run only for `v*` tags after the build/test jobs and the protected `release` environment approval. The npm job publishes the four tested native platform tarballs first and the main package last, so the main package never precedes its required optional dependencies. Go is currently distributed as source with a separately built Rust static library; the workflow does not upload a Go module or native static libraries automatically.
+PyPI, npm, and GitHub Release uploads run only for `v*` tags after the build/test jobs and the protected `release` environment approval. PyPI uses OIDC trusted publishing. npm uses `NPM_TOKEN` when that secret is configured; otherwise it installs a current npm CLI and attempts OIDC trusted publishing, which must also be configured for each npm package. The npm job publishes the four tested native platform tarballs first and the main package last, so the main package never precedes its required optional dependencies. Go is currently distributed as source with a separately built Rust static library; the workflow does not upload a Go module, native static libraries, or the Rust crate automatically.
 
 Implementation work and local verification do not authorize tagging, pushing, approving the environment, or publishing packages.
