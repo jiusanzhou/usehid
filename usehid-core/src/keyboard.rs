@@ -230,6 +230,13 @@ impl Keyboard {
         kb
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_test_backend(backend: crate::platform::test::RecordingBackend) -> Self {
+        let mut keyboard = Self::new();
+        keyboard.backend = Some(Box::new(backend));
+        keyboard
+    }
+
     fn init_char_map(&mut self) {
         // Lowercase letters
         for c in 'a'..='z' {

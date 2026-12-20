@@ -6,6 +6,7 @@
 pub mod accessibility;
 pub mod agent;
 mod agent_wire;
+mod condition;
 mod engine;
 pub mod error;
 pub mod failsafe;
@@ -17,6 +18,7 @@ pub mod mouse;
 pub mod platform;
 pub mod screen;
 pub mod screenshot;
+mod target;
 pub mod template;
 pub mod tween;
 pub mod window;

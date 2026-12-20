@@ -32,6 +32,11 @@ extern "C" {
     fn CGEventPost(tap: u32, event: *mut std::ffi::c_void);
     fn CFRelease(cf: *const std::ffi::c_void);
     fn CGEventSetFlags(event: *mut std::ffi::c_void, flags: u64);
+    fn CGEventKeyboardSetUnicodeString(
+        event: *mut std::ffi::c_void,
+        length: usize,
+        string: *const u16,
+    );
     fn CGEventGetLocation(event: *mut std::ffi::c_void) -> CGPoint;
     fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
 }
@@ -135,18 +140,19 @@ impl HidBackend for CGEventMouseBackend {
         // SAFETY: We're single-threaded in practice for HID operations
         let state = unsafe { &mut *self.state.get() };
 
-        if dx != 0 || dy != 0 {
-            let event = unsafe { CGEventCreate(std::ptr::null()) };
-            if event.is_null() {
-                return Err(Error::SendFailed(
-                    "Failed to query cursor before relative movement".into(),
-                ));
-            }
-            state.current_pos = unsafe { CGEventGetLocation(event) };
-            unsafe { CFRelease(event as *const std::ffi::c_void) };
-            state.current_pos.x += dx as f64;
-            state.current_pos.y += dy as f64;
+        // Absolute movement is owned by `screen`, so this backend's cached
+        // position may be stale by the next button report. Read the current
+        // location for every report before applying a relative delta.
+        let event = unsafe { CGEventCreate(std::ptr::null()) };
+        if event.is_null() {
+            return Err(Error::SendFailed(
+                "Failed to query cursor before mouse event".into(),
+            ));
         }
+        state.current_pos = unsafe { CGEventGetLocation(event) };
+        unsafe { CFRelease(event as *const std::ffi::c_void) };
+        state.current_pos.x += dx as f64;
+        state.current_pos.y += dy as f64;
 
         let pos = state.current_pos;
 
@@ -213,6 +219,7 @@ struct KeyboardTransition {
     virtual_key: u16,
     key_down: bool,
     flags: u64,
+    text: Option<u16>,
 }
 
 struct KeyboardState {
@@ -314,6 +321,364 @@ impl CGEventKeyboardBackend {
         })
     }
 
+    fn text_for_key(virtual_key: u16, flags: u64, key_down: bool) -> Option<u16> {
+        if !key_down
+            || flags
+                & (K_CG_EVENT_FLAG_MASK_CONTROL
+                    | K_CG_EVENT_FLAG_MASK_ALTERNATE
+                    | K_CG_EVENT_FLAG_MASK_COMMAND)
+                != 0
+        {
+            return None;
+        }
+        let shifted = flags & K_CG_EVENT_FLAG_MASK_SHIFT != 0;
+        let character = match virtual_key {
+            0x00 => {
+                if shifted {
+                    'A'
+                } else {
+                    'a'
+                }
+            }
+            0x0B => {
+                if shifted {
+                    'B'
+                } else {
+                    'b'
+                }
+            }
+            0x08 => {
+                if shifted {
+                    'C'
+                } else {
+                    'c'
+                }
+            }
+            0x02 => {
+                if shifted {
+                    'D'
+                } else {
+                    'd'
+                }
+            }
+            0x0E => {
+                if shifted {
+                    'E'
+                } else {
+                    'e'
+                }
+            }
+            0x03 => {
+                if shifted {
+                    'F'
+                } else {
+                    'f'
+                }
+            }
+            0x05 => {
+                if shifted {
+                    'G'
+                } else {
+                    'g'
+                }
+            }
+            0x04 => {
+                if shifted {
+                    'H'
+                } else {
+                    'h'
+                }
+            }
+            0x22 => {
+                if shifted {
+                    'I'
+                } else {
+                    'i'
+                }
+            }
+            0x26 => {
+                if shifted {
+                    'J'
+                } else {
+                    'j'
+                }
+            }
+            0x28 => {
+                if shifted {
+                    'K'
+                } else {
+                    'k'
+                }
+            }
+            0x25 => {
+                if shifted {
+                    'L'
+                } else {
+                    'l'
+                }
+            }
+            0x2E => {
+                if shifted {
+                    'M'
+                } else {
+                    'm'
+                }
+            }
+            0x2D => {
+                if shifted {
+                    'N'
+                } else {
+                    'n'
+                }
+            }
+            0x1F => {
+                if shifted {
+                    'O'
+                } else {
+                    'o'
+                }
+            }
+            0x23 => {
+                if shifted {
+                    'P'
+                } else {
+                    'p'
+                }
+            }
+            0x0C => {
+                if shifted {
+                    'Q'
+                } else {
+                    'q'
+                }
+            }
+            0x0F => {
+                if shifted {
+                    'R'
+                } else {
+                    'r'
+                }
+            }
+            0x01 => {
+                if shifted {
+                    'S'
+                } else {
+                    's'
+                }
+            }
+            0x11 => {
+                if shifted {
+                    'T'
+                } else {
+                    't'
+                }
+            }
+            0x20 => {
+                if shifted {
+                    'U'
+                } else {
+                    'u'
+                }
+            }
+            0x09 => {
+                if shifted {
+                    'V'
+                } else {
+                    'v'
+                }
+            }
+            0x0D => {
+                if shifted {
+                    'W'
+                } else {
+                    'w'
+                }
+            }
+            0x07 => {
+                if shifted {
+                    'X'
+                } else {
+                    'x'
+                }
+            }
+            0x10 => {
+                if shifted {
+                    'Y'
+                } else {
+                    'y'
+                }
+            }
+            0x06 => {
+                if shifted {
+                    'Z'
+                } else {
+                    'z'
+                }
+            }
+            0x12 => {
+                if shifted {
+                    '!'
+                } else {
+                    '1'
+                }
+            }
+            0x13 => {
+                if shifted {
+                    '@'
+                } else {
+                    '2'
+                }
+            }
+            0x14 => {
+                if shifted {
+                    '#'
+                } else {
+                    '3'
+                }
+            }
+            0x15 => {
+                if shifted {
+                    '$'
+                } else {
+                    '4'
+                }
+            }
+            0x17 => {
+                if shifted {
+                    '%'
+                } else {
+                    '5'
+                }
+            }
+            0x16 => {
+                if shifted {
+                    '^'
+                } else {
+                    '6'
+                }
+            }
+            0x1A => {
+                if shifted {
+                    '&'
+                } else {
+                    '7'
+                }
+            }
+            0x1C => {
+                if shifted {
+                    '*'
+                } else {
+                    '8'
+                }
+            }
+            0x19 => {
+                if shifted {
+                    '('
+                } else {
+                    '9'
+                }
+            }
+            0x1D => {
+                if shifted {
+                    ')'
+                } else {
+                    '0'
+                }
+            }
+            0x24 => '\n',
+            0x30 => '\t',
+            0x31 => ' ',
+            0x1B => {
+                if shifted {
+                    '_'
+                } else {
+                    '-'
+                }
+            }
+            0x18 => {
+                if shifted {
+                    '+'
+                } else {
+                    '='
+                }
+            }
+            0x21 => {
+                if shifted {
+                    '{'
+                } else {
+                    '['
+                }
+            }
+            0x1E => {
+                if shifted {
+                    '}'
+                } else {
+                    ']'
+                }
+            }
+            0x2A => {
+                if shifted {
+                    '|'
+                } else {
+                    '\\'
+                }
+            }
+            0x29 => {
+                if shifted {
+                    ':'
+                } else {
+                    ';'
+                }
+            }
+            0x27 => {
+                if shifted {
+                    '"'
+                } else {
+                    '\''
+                }
+            }
+            0x32 => {
+                if shifted {
+                    '~'
+                } else {
+                    '`'
+                }
+            }
+            0x2B => {
+                if shifted {
+                    '<'
+                } else {
+                    ','
+                }
+            }
+            0x2F => {
+                if shifted {
+                    '>'
+                } else {
+                    '.'
+                }
+            }
+            0x2C => {
+                if shifted {
+                    '?'
+                } else {
+                    '/'
+                }
+            }
+            _ => return None,
+        };
+        Some(character as u16)
+    }
+
+    fn transition(virtual_key: u16, key_down: bool, flags: u64) -> KeyboardTransition {
+        KeyboardTransition {
+            virtual_key,
+            key_down,
+            flags,
+            text: Self::text_for_key(virtual_key, flags, key_down),
+        }
+    }
+
     fn keyboard_transitions(previous: &[u8; 8], next: &[u8; 8]) -> Vec<KeyboardTransition> {
         let mut transitions = Vec::new();
         let previous_flags = Self::get_flags(previous[0]);
@@ -323,11 +688,7 @@ impl CGEventKeyboardBackend {
         for &key in &previous[2..8] {
             if key != 0 && !next[2..8].contains(&key) {
                 if let Some(virtual_key) = Self::hid_to_virtual_key(key) {
-                    transitions.push(KeyboardTransition {
-                        virtual_key,
-                        key_down: false,
-                        flags: previous_flags,
-                    });
+                    transitions.push(Self::transition(virtual_key, false, previous_flags));
                 }
             }
         }
@@ -338,11 +699,11 @@ impl CGEventKeyboardBackend {
             let mask = 1u8 << bit;
             if previous[0] & mask != 0 && next[0] & mask == 0 {
                 event_modifiers &= !mask;
-                transitions.push(KeyboardTransition {
+                transitions.push(Self::transition(
                     virtual_key,
-                    key_down: false,
-                    flags: Self::get_flags(event_modifiers),
-                });
+                    false,
+                    Self::get_flags(event_modifiers),
+                ));
             }
         }
 
@@ -350,11 +711,11 @@ impl CGEventKeyboardBackend {
             let mask = 1u8 << bit;
             if previous[0] & mask == 0 && next[0] & mask != 0 {
                 event_modifiers |= mask;
-                transitions.push(KeyboardTransition {
+                transitions.push(Self::transition(
                     virtual_key,
-                    key_down: true,
-                    flags: Self::get_flags(event_modifiers),
-                });
+                    true,
+                    Self::get_flags(event_modifiers),
+                ));
             }
         }
 
@@ -362,11 +723,7 @@ impl CGEventKeyboardBackend {
         for &key in &next[2..8] {
             if key != 0 && !previous[2..8].contains(&key) {
                 if let Some(virtual_key) = Self::hid_to_virtual_key(key) {
-                    transitions.push(KeyboardTransition {
-                        virtual_key,
-                        key_down: true,
-                        flags: next_flags,
-                    });
+                    transitions.push(Self::transition(virtual_key, true, next_flags));
                 }
             }
         }
@@ -374,13 +731,20 @@ impl CGEventKeyboardBackend {
         transitions
     }
 
-    fn post_key_event(virtual_key: u16, key_down: bool, flags: u64) -> Result<()> {
+    fn post_key_event(transition: &KeyboardTransition) -> Result<()> {
         unsafe {
-            let event = CGEventCreateKeyboardEvent(std::ptr::null(), virtual_key, key_down);
+            let event = CGEventCreateKeyboardEvent(
+                std::ptr::null(),
+                transition.virtual_key,
+                transition.key_down,
+            );
             if event.is_null() {
                 return Err(Error::SendFailed("Failed to create keyboard event".into()));
             }
-            CGEventSetFlags(event, flags);
+            CGEventSetFlags(event, transition.flags);
+            if let Some(text) = transition.text {
+                CGEventKeyboardSetUnicodeString(event, 1, &text);
+            }
             CGEventPost(K_CG_HID_EVENT_TAP, event);
             CFRelease(event as *const std::ffi::c_void);
         }
@@ -409,11 +773,7 @@ impl HidBackend for CGEventKeyboardBackend {
         };
 
         for transition in transitions {
-            Self::post_key_event(
-                transition.virtual_key,
-                transition.key_down,
-                transition.flags,
-            )?;
+            Self::post_key_event(&transition)?;
         }
 
         {
@@ -455,11 +815,28 @@ mod tests {
     }
 
     fn transition(virtual_key: u16, key_down: bool, flags: u64) -> KeyboardTransition {
-        KeyboardTransition {
-            virtual_key,
-            key_down,
-            flags,
-        }
+        CGEventKeyboardBackend::transition(virtual_key, key_down, flags)
+    }
+
+    #[test]
+    fn key_down_sets_text_but_key_up_and_shortcuts_do_not() {
+        assert_eq!(
+            CGEventKeyboardBackend::text_for_key(0x1B, 0, true),
+            Some('-' as u16)
+        );
+        assert_eq!(
+            CGEventKeyboardBackend::text_for_key(0x1B, K_CG_EVENT_FLAG_MASK_SHIFT, true),
+            Some('_' as u16)
+        );
+        assert_eq!(
+            CGEventKeyboardBackend::text_for_key(0x00, K_CG_EVENT_FLAG_MASK_SHIFT, true),
+            Some('A' as u16)
+        );
+        assert_eq!(
+            CGEventKeyboardBackend::text_for_key(0x00, K_CG_EVENT_FLAG_MASK_CONTROL, true),
+            None
+        );
+        assert_eq!(CGEventKeyboardBackend::text_for_key(0x1B, 0, false), None);
     }
 
     #[test]

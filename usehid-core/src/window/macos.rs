@@ -299,6 +299,15 @@ fn resolve(target: &WindowTarget) -> Result<AxWindow> {
     ))
 }
 
+#[allow(dead_code)]
+pub(super) fn with_ax_window<T>(
+    target: &WindowTarget,
+    f: impl FnOnce(*mut c_void) -> T,
+) -> Result<T> {
+    let window = resolve(target)?;
+    Ok(f(window.window.0 as AXUIElementRef))
+}
+
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
     Ok(raw_windows()?
         .into_iter()

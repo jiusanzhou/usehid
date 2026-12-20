@@ -547,6 +547,51 @@ pub struct VerificationOptions {
     pub poll_interval_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ActVerificationOptions {
+    Window(VerificationOptions),
+    Condition(ConditionVerificationOptions),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConditionVerificationOptions {
+    pub condition: crate::condition::WireCondition,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub poll_interval_ms: Option<u64>,
+}
+
+impl ConditionVerificationOptions {
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.condition.validate()?;
+        if self.timeout_ms.is_some_and(|timeout| timeout > 300_000) {
+            return Err(Error::InvalidAction(
+                "Verification timeout_ms must be between 0 and 300000".into(),
+            ));
+        }
+        if self
+            .poll_interval_ms
+            .is_some_and(|interval| !(1..=10_000).contains(&interval))
+        {
+            return Err(Error::InvalidAction(
+                "Verification poll_interval_ms must be between 1 and 10000".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wait_options(&self) -> crate::agent_wire::WaitOptions {
+        crate::agent_wire::WaitOptions {
+            timeout: Duration::from_millis(self.timeout_ms.unwrap_or(1_000)),
+            poll_interval: Duration::from_millis(self.poll_interval_ms.unwrap_or(50)),
+            diagnostics: false,
+        }
+    }
+}
+
 impl VerificationOptions {
     pub(crate) fn validate(&self) -> Result<()> {
         if self.window.id.is_empty() {
@@ -947,6 +992,7 @@ const FEATURE_NAMES: &[&str] = &[
     "window_read",
     "window_write",
     "accessibility",
+    "element_target",
     "capture",
 ];
 
@@ -1057,6 +1103,40 @@ pub(crate) fn capabilities_for(names: &[&str]) -> EngineCapabilities {
                     )
                 }
             }
+            "element_target" => {
+                #[cfg(target_os = "macos")]
+                {
+                    let (status, permission, detail) =
+                        permission_probe(crate::accessibility::check_permission());
+                    let mut capability = FeatureCapability::new(
+                        true,
+                        Some("scoped_application_services"),
+                        permission,
+                    );
+                    capability.status = status;
+                    capability.detail = detail;
+                    capability
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    FeatureCapability::new(
+                        true,
+                        Some("uia_raw_view"),
+                        PermissionStatus::NotRequired,
+                    )
+                    .probe(Ok(()))
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    let mut capability =
+                        FeatureCapability::new(false, None, PermissionStatus::NotApplicable);
+                    capability.detail = Some(
+                        "Scoped element targets require macOS AX or Windows UIA; AT-SPI is not implemented"
+                            .into(),
+                    );
+                    capability
+                }
+            }
             "capture" => {
                 #[cfg(target_os = "macos")]
                 {
@@ -1143,9 +1223,13 @@ mod tests {
             self.result(AccessibilityObservation {
                 tree: crate::accessibility::UIElement {
                     role: "window".into(),
+                    native_role: Some("window".into()),
+                    window_id: Some("42".into()),
                     title: Some("fixture".into()),
                     value: None,
                     description: None,
+                    enabled: None,
+                    focused: None,
                     bounds: None,
                     children: Vec::new(),
                     actions: None,

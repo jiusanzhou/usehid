@@ -249,6 +249,76 @@
       "fields": {"valid": true}
     },
     {
+      "name": "validate_accepts_targeted_click_without_resolving",
+      "input": {"action": "validate", "request": {"action": "click", "button": "left", "target": {"window_id": "42", "role": "button", "name": "Run", "depth": 8, "max_elements": 256}}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "validate_accepts_targeted_type_without_resolving",
+      "input": {"action": "validate", "request": {"action": "type", "text": "abc", "interval": 0, "target": {"window_id": "42", "role": "text_field", "name": "Input"}}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "targeted_click_rejects_coordinates",
+      "input": {"action": "validate", "request": {"action": "click", "x": 10, "y": 20, "target": {"window_id": "42", "role": "button"}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_requires_a_selector",
+      "input": {"action": "validate", "request": {"action": "click", "target": {"window_id": "42"}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_rejects_unknown_fields",
+      "input": {"action": "validate", "request": {"action": "type", "text": "abc", "target": {"window_id": "42", "role": "text_field", "extra": true}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_rejects_unknown_role",
+      "input": {"action": "validate", "request": {"action": "click", "target": {"window_id": "42", "role": "link"}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_depth_is_range_checked",
+      "input": {"action": "validate", "request": {"action": "click", "target": {"window_id": "42", "role": "button", "depth": 9}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_max_elements_is_range_checked",
+      "input": {"action": "validate", "request": {"action": "click", "target": {"window_id": "42", "role": "button", "max_elements": 1001}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "targeted_type_rejects_unsupported_characters_before_devices",
+      "input": {"action": "validate", "request": {"action": "type", "text": "A你B", "target": {"window_id": "42", "role": "text_field"}}},
+      "success": false,
+      "error": "unsupported_character",
+      "fields": {"valid": false}
+    },
+    {
+      "name": "target_is_not_supported_for_double_click",
+      "input": {"action": "validate", "request": {"action": "double_click", "target": {"window_id": "42", "role": "button"}}},
+      "success": false,
+      "error": "invalid_params",
+      "fields": {"valid": false}
+    },
+    {
       "name": "validate_accepts_capture_without_capturing",
       "input": {"action": "validate", "request": {"action": "screenshot"}},
       "success": true,
@@ -302,6 +372,86 @@
       "success": false,
       "error": "invalid_params",
       "fields": {"valid": false}
+    },
+    {
+      "name": "validate_accepts_composed_condition_without_polling",
+      "input": {"action": "validate", "request": {"action": "wait_for", "condition": {"all": [{"window": {"id": "42", "title": "Fixture"}}, {"cursor": {"x": 10, "y": 20}}, {"not": {"element": {"target": {"window_id": "42", "role": "button", "name": "Run"}, "exists": false}}}]}, "timeout_ms": 0, "diagnostics": true}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "condition_wait_rejects_unknown_outer_fields",
+      "input": {"action": "wait_for", "condition": {"cursor": {"x": 0}}, "extra": true},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_wait_rejects_unknown_leaf_fields",
+      "input": {"action": "wait_for", "condition": {"cursor": {"x": 0, "extra": true}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_cursor_requires_a_coordinate",
+      "input": {"action": "wait_for", "condition": {"cursor": {}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_combinators_require_children",
+      "input": {"action": "wait_for", "condition": {"all": []}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_absent_window_rejects_attributes",
+      "input": {"action": "wait_for", "condition": {"window": {"id": "42", "exists": false, "title": "Fixture"}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_element_requires_a_scoped_target",
+      "input": {"action": "wait_for", "condition": {"element": {"target": {"role": "button", "name": "Run"}}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_image_is_prepared_before_capture",
+      "input": {"action": "wait_for", "condition": {"image": {"template": "not base64!"}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_wait_timeout_is_range_checked",
+      "input": {"action": "wait_for", "condition": {"cursor": {"x": 0}}, "timeout_ms": 300001},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "validate_accepts_condition_verification_without_probing",
+      "input": {"action": "validate", "request": {"action": "act", "action_id": "fixture-1", "request": {"action": "position"}, "verify": {"condition": {"cursor": {"x": 0}}, "timeout_ms": 0}}},
+      "success": true,
+      "error": null,
+      "fields": {"valid": true}
+    },
+    {
+      "name": "act_rejects_mixed_window_and_condition_verification",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "position"}, "verify": {"window": {"id": "42"}, "condition": {"cursor": {"x": 0}}}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "condition_verification_rejects_unknown_fields",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "position"}, "verify": {"condition": {"cursor": {"x": 0}}, "extra": true}},
+      "success": false,
+      "error": "invalid_params"
+    },
+    {
+      "name": "legacy_window_verification_remains_strict",
+      "input": {"action": "act", "action_id": "fixture-1", "request": {"action": "position"}, "verify": {"window": {"id": "42", "extra": true}}},
+      "success": false,
+      "error": "invalid_params"
     },
     {
       "name": "wait_for_window_rejects_unknown_fields",

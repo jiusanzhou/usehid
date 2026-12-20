@@ -13,6 +13,21 @@ pub(crate) enum NormalizedAction {
         button: Option<String>,
         double: bool,
     },
+    TargetedClick {
+        target: crate::target::ElementTarget,
+        button: Option<String>,
+    },
+    TargetedType {
+        target: crate::target::ElementTarget,
+        text: String,
+        interval: Option<u64>,
+    },
+    TypeAt {
+        x: i32,
+        y: i32,
+        text: String,
+        interval: Option<u64>,
+    },
     LongClick {
         x: Option<i32>,
         y: Option<i32>,
@@ -28,6 +43,10 @@ pub(crate) enum NormalizedAction {
     },
     SwipeDirection(SwipeDirection),
     FindImage(PreparedFindImage),
+    WaitFor {
+        condition: crate::condition::Condition,
+        wait: WaitOptions,
+    },
     WaitForImage {
         image: PreparedFindImage,
         wait: WaitOptions,
@@ -62,7 +81,25 @@ pub(crate) struct ActRequest {
     pub action_id: String,
     pub request: Box<NormalizedAction>,
     pub preconditions: Option<crate::engine::ActPreconditions>,
-    pub verify: Option<crate::engine::VerificationOptions>,
+    pub verify: Option<ActVerification>,
+}
+
+#[derive(Debug)]
+pub(crate) enum ActVerification {
+    Window(crate::engine::VerificationOptions),
+    Condition {
+        condition: crate::condition::Condition,
+        wait: WaitOptions,
+    },
+}
+
+impl ActVerification {
+    pub(crate) fn validate(&self) -> Result<()> {
+        match self {
+            Self::Window(options) => options.validate(),
+            Self::Condition { .. } => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -201,6 +238,24 @@ fn prepare_find_image(request: FindImageRequest) -> Result<PreparedFindImage> {
     })
 }
 
+pub(crate) fn prepare_condition_image(
+    image: crate::condition::ImageCondition,
+) -> Result<(PreparedFindImage, bool)> {
+    let exists = image.exists;
+    let prepared = prepare_find_image(FindImageRequest {
+        template: image.template,
+        threshold: image.threshold,
+        region: image.region,
+        display: image.display,
+        scales: image.scales,
+        mask: image.mask,
+        max_matches: image.max_matches,
+        nms_threshold: image.nms_threshold,
+        diagnostics: false,
+    })?;
+    Ok((prepared, exists))
+}
+
 #[derive(Debug)]
 pub(crate) struct WindowRequest {
     pub operation: WindowOperation,
@@ -266,6 +321,8 @@ enum WireAction {
         y: Option<i32>,
         #[serde(default)]
         button: Option<String>,
+        #[serde(default)]
+        target: Option<crate::target::ElementTarget>,
     },
     #[serde(rename = "double_click", alias = "mouse_double_click")]
     DoubleClick {
@@ -337,6 +394,8 @@ enum WireAction {
         text: String,
         #[serde(default)]
         interval: Option<u64>,
+        #[serde(default)]
+        target: Option<crate::target::ElementTarget>,
     },
     KeyPress {
         key: String,
@@ -408,6 +467,15 @@ enum WireAction {
         #[serde(default)]
         diagnostics: bool,
     },
+    WaitFor {
+        condition: crate::condition::WireCondition,
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+        #[serde(default)]
+        poll_interval_ms: Option<u64>,
+        #[serde(default)]
+        diagnostics: bool,
+    },
     WaitForImage {
         template: String,
         #[serde(default)]
@@ -472,7 +540,7 @@ enum WireAction {
         #[serde(default)]
         preconditions: Option<crate::engine::ActPreconditions>,
         #[serde(default)]
-        verify: Option<crate::engine::VerificationOptions>,
+        verify: Option<crate::engine::ActVerificationOptions>,
     },
     Cancel {
         action_id: String,
@@ -586,7 +654,8 @@ fn allowed_fields(action: &str) -> Option<&'static [&'static str]> {
         | "display_list" | "window_list" | "capabilities" => &[],
         "screenshot" => &["display"],
         "move" | "mouse_move" | "move_to" | "mouse_move_to" => &["x", "y", "duration", "tween"],
-        "click" | "mouse_click" | "double_click" | "mouse_double_click" => &["x", "y", "button"],
+        "click" | "mouse_click" => &["x", "y", "button", "target"],
+        "double_click" | "mouse_double_click" => &["x", "y", "button"],
         "long_click" => &["x", "y", "button", "duration"],
         "mouse_down" | "mouse_up" => &["button"],
         "scroll" | "mouse_scroll" => &["delta"],
@@ -594,7 +663,7 @@ fn allowed_fields(action: &str) -> Option<&'static [&'static str]> {
             &["x", "y", "button", "duration", "tween"]
         }
         "swipe" => &["x1", "y1", "x2", "y2", "duration"],
-        "type" => &["text", "interval"],
+        "type" => &["text", "interval", "target"],
         "key_press" | "key_down" | "key_up" => &["key"],
         "key_combo" => &["modifiers", "key"],
         "gamepad_press" | "gamepad_release" => &["button"],
@@ -614,6 +683,7 @@ fn allowed_fields(action: &str) -> Option<&'static [&'static str]> {
             "nms_threshold",
             "diagnostics",
         ],
+        "wait_for" => &["condition", "timeout_ms", "poll_interval_ms", "diagnostics"],
         "wait_for_image" => &[
             "template",
             "threshold",
@@ -685,12 +755,28 @@ fn normalize(action: WireAction) -> Result<NormalizedAction> {
             duration,
             tween,
         }),
-        Wire::Click { x, y, button } => Normalized::Click {
+        Wire::Click {
             x,
             y,
             button,
-            double: false,
-        },
+            target,
+        } => {
+            if let Some(target) = target {
+                if x.is_some() || y.is_some() {
+                    return Err(Error::InvalidAction(
+                        "Field 'target' is mutually exclusive with 'x' and 'y'".into(),
+                    ));
+                }
+                Normalized::TargetedClick { target, button }
+            } else {
+                Normalized::Click {
+                    x,
+                    y,
+                    button,
+                    double: false,
+                }
+            }
+        }
         Wire::DoubleClick { x, y, button } => Normalized::Click {
             x,
             y,
@@ -754,7 +840,18 @@ fn normalize(action: WireAction) -> Result<NormalizedAction> {
         Wire::SwipeDown => Normalized::SwipeDirection(SwipeDirection::Down),
         Wire::SwipeLeft => Normalized::SwipeDirection(SwipeDirection::Left),
         Wire::SwipeRight => Normalized::SwipeDirection(SwipeDirection::Right),
-        Wire::Type { text, interval } => Normalized::Action(AgentAction::Type { text, interval }),
+        Wire::Type {
+            text,
+            interval,
+            target,
+        } => match target {
+            Some(target) => Normalized::TargetedType {
+                target,
+                text,
+                interval,
+            },
+            None => Normalized::Action(AgentAction::Type { text, interval }),
+        },
         Wire::KeyPress { key } => Normalized::Action(AgentAction::KeyPress { key }),
         Wire::KeyDown { key } => Normalized::Action(AgentAction::KeyDown { key }),
         Wire::KeyUp { key } => Normalized::Action(AgentAction::KeyUp { key }),
@@ -812,6 +909,15 @@ fn normalize(action: WireAction) -> Result<NormalizedAction> {
             nms_threshold,
             diagnostics,
         })?),
+        Wire::WaitFor {
+            condition,
+            timeout_ms,
+            poll_interval_ms,
+            diagnostics,
+        } => Normalized::WaitFor {
+            condition: crate::condition::Condition::from_wire(condition)?,
+            wait: WaitOptions::new(timeout_ms, poll_interval_ms, diagnostics)?,
+        },
         Wire::WaitForImage {
             template,
             threshold,
@@ -877,6 +983,26 @@ fn normalize(action: WireAction) -> Result<NormalizedAction> {
                         .unwrap_or_else(|| "Invalid act request".into()),
                 )
             })?;
+            let verify = verify
+                .map(|verify| -> Result<ActVerification> {
+                    match verify {
+                        crate::engine::ActVerificationOptions::Window(options) => {
+                            options.validate()?;
+                            Ok(ActVerification::Window(options))
+                        }
+                        crate::engine::ActVerificationOptions::Condition(options) => {
+                            options.validate()?;
+                            let wait = options.wait_options();
+                            Ok(ActVerification::Condition {
+                                condition: crate::condition::Condition::from_wire(
+                                    options.condition,
+                                )?,
+                                wait,
+                            })
+                        }
+                    }
+                })
+                .transpose()?;
             Normalized::Act(ActRequest {
                 action_id,
                 request: Box::new(request),

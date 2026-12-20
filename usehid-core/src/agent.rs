@@ -3,6 +3,7 @@
 //! JSON-based interface for LLM agents to control HID devices.
 
 use crate::accessibility::UIElement;
+use crate::condition::{poll_condition, poll_until, PollOutcome, Probe};
 use crate::error::{Error, Result};
 use crate::tween::Tween;
 use crate::window::{WindowInfo, WindowTarget};
@@ -399,17 +400,6 @@ where
     Ok(())
 }
 
-enum Probe<T> {
-    Pending,
-    Ready(T),
-}
-
-#[derive(Debug)]
-struct PollOutcome<T> {
-    value: Option<T>,
-    diagnostics: WaitDiagnostics,
-}
-
 fn select_window(windows: Vec<WindowInfo>, target: &WindowTarget) -> Result<Option<WindowInfo>> {
     let mut matches = windows.into_iter().filter(|window| {
         if let Some(id) = &target.id {
@@ -427,44 +417,6 @@ fn select_window(windows: Vec<WindowInfo>, target: &WindowTarget) -> Result<Opti
         ));
     }
     Ok(first)
-}
-
-fn poll_until<T, P, C, S, E>(
-    options: crate::agent_wire::WaitOptions,
-    mut probe: P,
-    mut now: C,
-    mut sleep: S,
-) -> std::result::Result<PollOutcome<T>, E>
-where
-    P: FnMut() -> std::result::Result<Probe<T>, E>,
-    C: FnMut() -> std::time::Duration,
-    S: FnMut(std::time::Duration) -> std::result::Result<(), E>,
-{
-    let start = now();
-    let mut attempts = 0_u64;
-    loop {
-        attempts += 1;
-        if let Probe::Ready(value) = probe()? {
-            return Ok(PollOutcome {
-                value: Some(value),
-                diagnostics: WaitDiagnostics {
-                    attempts,
-                    elapsed_ms: now().saturating_sub(start).as_millis() as u64,
-                },
-            });
-        }
-        let elapsed = now().saturating_sub(start);
-        if elapsed >= options.timeout {
-            return Ok(PollOutcome {
-                value: None,
-                diagnostics: WaitDiagnostics {
-                    attempts,
-                    elapsed_ms: elapsed.as_millis() as u64,
-                },
-            });
-        }
-        sleep(options.poll_interval.min(options.timeout - elapsed))?;
-    }
 }
 
 struct NativeObservationProvider;
@@ -522,6 +474,11 @@ pub struct AgentHID {
     test_runtime_ready: bool,
     #[cfg(test)]
     test_act_barrier: Option<std::sync::Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    test_element_target_provider: Option<Box<dyn crate::target::ElementTargetProvider + Send>>,
+    #[cfg(test)]
+    test_absolute_mouse_moves:
+        Option<std::sync::Arc<std::sync::Mutex<Vec<crate::screen::Position>>>>,
 }
 
 impl AgentHID {
@@ -541,6 +498,10 @@ impl AgentHID {
             test_runtime_ready: false,
             #[cfg(test)]
             test_act_barrier: None,
+            #[cfg(test)]
+            test_element_target_provider: None,
+            #[cfg(test)]
+            test_absolute_mouse_moves: None,
         }
     }
 
@@ -793,6 +754,16 @@ impl AgentHID {
                 | AgentAction::FailsafeStatus
                 | AgentAction::FailsafeReset => vec![],
             },
+            NormalizedAction::TargetedClick { .. } => {
+                vec!["mouse", "element_target", "accessibility", "displays"]
+            }
+            NormalizedAction::TargetedType { .. } | NormalizedAction::TypeAt { .. } => vec![
+                "keyboard",
+                "mouse",
+                "element_target",
+                "accessibility",
+                "displays",
+            ],
             NormalizedAction::Click { .. }
             | NormalizedAction::LongClick { .. }
             | NormalizedAction::Swipe { .. } => vec!["mouse"],
@@ -817,6 +788,11 @@ impl AgentHID {
             }
             NormalizedAction::Window(_) => vec!["window_read", "window_write"],
             NormalizedAction::WaitForElement { .. } => vec!["accessibility"],
+            NormalizedAction::WaitFor { condition, .. } => {
+                let mut capabilities = Vec::new();
+                condition.required_capabilities(&mut capabilities);
+                capabilities
+            }
             NormalizedAction::Validate(_)
             | NormalizedAction::Capabilities
             | NormalizedAction::Preflight(_)
@@ -867,6 +843,15 @@ impl AgentHID {
                 Self::parse_mouse_button(button.as_deref())?;
                 Self::validate_coordinate_pair(*x, *y)
             }
+            NormalizedAction::TargetedClick { target, button } => {
+                Self::parse_mouse_button(button.as_deref())?;
+                target.validate()
+            }
+            NormalizedAction::TargetedType { target, text, .. } => {
+                target.validate()?;
+                self.keyboard.validate_text(text)
+            }
+            NormalizedAction::TypeAt { text, .. } => self.keyboard.validate_text(text),
             NormalizedAction::Screenshot { display } => {
                 if display.as_deref().is_some_and(str::is_empty) {
                     return Err(Error::InvalidAction("Display ID cannot be empty".into()));
@@ -954,7 +939,8 @@ impl AgentHID {
             | NormalizedAction::DisplayList
             | NormalizedAction::WindowList
             | NormalizedAction::WaitForWindow { .. }
-            | NormalizedAction::WaitForElement { .. } => Ok(()),
+            | NormalizedAction::WaitForElement { .. }
+            | NormalizedAction::WaitFor { .. } => Ok(()),
         }
     }
 
@@ -1017,6 +1003,14 @@ impl AgentHID {
             result.receipt = Some(receipt);
             return result;
         }
+        if let Err(error) = self.prepare_targeted_action(&mut request.request) {
+            let mut result = AgentResult::from_error(error);
+            if request.verify.is_some() {
+                receipt.verification.status = crate::engine::VerificationStatus::Failed;
+            }
+            result.receipt = Some(receipt);
+            return result;
+        }
         if mutation {
             if let Err(error) = self.advance_state_version() {
                 let mut result = AgentResult::from_error(error);
@@ -1028,7 +1022,15 @@ impl AgentHID {
         let mut result = self.execute_normalized_inner(*request.request);
         if let Some(verify) = &request.verify {
             if result.success {
-                match self.verify_window(verify) {
+                let verification = match verify {
+                    crate::agent_wire::ActVerification::Window(options) => {
+                        self.verify_window(options)
+                    }
+                    crate::agent_wire::ActVerification::Condition { condition, wait } => {
+                        self.verify_condition(condition, *wait)
+                    }
+                };
+                match verification {
                     Ok(()) => {
                         receipt.verification.status = crate::engine::VerificationStatus::Passed;
                     }
@@ -1043,6 +1045,55 @@ impl AgentHID {
         }
         result.receipt = Some(receipt);
         result
+    }
+
+    fn prepare_targeted_action(
+        &mut self,
+        action: &mut crate::agent_wire::NormalizedAction,
+    ) -> Result<()> {
+        use crate::agent_wire::NormalizedAction;
+
+        let target = match action {
+            NormalizedAction::TargetedClick { target, .. }
+            | NormalizedAction::TargetedType { target, .. } => target.clone(),
+            _ => return Ok(()),
+        };
+        self.control.checkpoint()?;
+        let resolved = {
+            #[cfg(test)]
+            if let Some(provider) = self.test_element_target_provider.as_mut() {
+                crate::target::resolve_unique_element(provider.as_mut(), &target)
+            } else {
+                crate::target::resolve_unique_element(
+                    &mut crate::target::NativeElementTargetProvider,
+                    &target,
+                )
+            }
+            #[cfg(not(test))]
+            {
+                crate::target::resolve_unique_element(
+                    &mut crate::target::NativeElementTargetProvider,
+                    &target,
+                )
+            }
+        }?;
+        self.control.checkpoint()?;
+        *action = match std::mem::replace(action, NormalizedAction::Action(AgentAction::Size)) {
+            NormalizedAction::TargetedClick { button, .. } => NormalizedAction::Click {
+                x: Some(resolved.point.x),
+                y: Some(resolved.point.y),
+                button,
+                double: false,
+            },
+            NormalizedAction::TargetedType { text, interval, .. } => NormalizedAction::TypeAt {
+                x: resolved.point.x,
+                y: resolved.point.y,
+                text,
+                interval,
+            },
+            _ => unreachable!("only targeted actions reach preparation"),
+        };
+        Ok(())
     }
 
     fn resolve_act_preconditions(
@@ -1151,6 +1202,28 @@ impl AgentHID {
         }
     }
 
+    fn verify_condition(
+        &self,
+        condition: &crate::condition::Condition,
+        wait: crate::agent_wire::WaitOptions,
+    ) -> Result<()> {
+        let started = std::time::Instant::now();
+        let outcome = poll_condition(
+            condition,
+            wait,
+            &mut crate::condition::NativeConditionProvider,
+            || started.elapsed(),
+            |duration| self.control.sleep(duration),
+        )?;
+        if outcome.value.is_some() {
+            Ok(())
+        } else {
+            Err(Error::VerificationFailed(
+                "Condition did not match before the verification deadline".into(),
+            ))
+        }
+    }
+
     fn advance_state_version(&mut self) -> Result<u64> {
         let version = self
             .state_version
@@ -1198,7 +1271,10 @@ impl AgentHID {
         }
     }
 
-    fn execute_normalized(&mut self, action: crate::agent_wire::NormalizedAction) -> AgentResult {
+    fn execute_normalized(
+        &mut self,
+        mut action: crate::agent_wire::NormalizedAction,
+    ) -> AgentResult {
         use crate::agent_wire::NormalizedAction;
 
         let mutation = Self::normalized_action_is_mutation(&action);
@@ -1256,14 +1332,15 @@ impl AgentHID {
         };
         let mut result = match precheck {
             Ok(()) => {
-                if mutation && act_id.is_none() {
-                    if let Err(error) = self.advance_state_version() {
-                        AgentResult::from_error(error)
-                    } else {
-                        self.execute_normalized_inner(action)
-                    }
+                let prepared = if mutation && act_id.is_none() {
+                    self.prepare_targeted_action(&mut action)
+                        .and_then(|()| self.advance_state_version().map(|_| ()))
                 } else {
-                    self.execute_normalized_inner(action)
+                    Ok(())
+                };
+                match prepared {
+                    Ok(()) => self.execute_normalized_inner(action),
+                    Err(error) => AgentResult::from_error(error),
                 }
             }
             Err(error) => AgentResult::from_error(error),
@@ -1348,6 +1425,9 @@ impl AgentHID {
                     | AgentAction::GamepadTriggers { .. }
             ),
             NormalizedAction::Click { .. }
+            | NormalizedAction::TargetedClick { .. }
+            | NormalizedAction::TargetedType { .. }
+            | NormalizedAction::TypeAt { .. }
             | NormalizedAction::LongClick { .. }
             | NormalizedAction::Swipe { .. }
             | NormalizedAction::SwipeDirection(_)
@@ -1385,6 +1465,18 @@ impl AgentHID {
                 button,
                 double,
             } => self.mouse_click_at(x, y, button, double),
+            NormalizedAction::TypeAt {
+                x,
+                y,
+                text,
+                interval,
+            } => self.type_text_at(x, y, &text, interval),
+            NormalizedAction::TargetedClick { .. } | NormalizedAction::TargetedType { .. } => {
+                AgentResult::err(
+                    AgentErrorCode::BackendError,
+                    "Semantic target was not prepared before execution",
+                )
+            }
             NormalizedAction::LongClick {
                 x,
                 y,
@@ -1412,6 +1504,9 @@ impl AgentHID {
                 self.mouse_swipe(x1, y1, x2, y2, None)
             }
             NormalizedAction::FindImage(request) => self.find_image(&request),
+            NormalizedAction::WaitFor { condition, wait } => {
+                self.wait_for_condition(&condition, wait)
+            }
             NormalizedAction::WaitForImage { image, wait } => self.wait_for_image(&image, wait),
             NormalizedAction::WaitForWindow { target, wait } => self.wait_for_window(target, wait),
             NormalizedAction::WaitForElement { role, title, wait } => {
@@ -1888,9 +1983,21 @@ impl AgentHID {
         }
     }
 
-    fn move_to_optional_position(x: Option<i32>, y: Option<i32>) -> Result<()> {
+    fn move_to_position(&self, x: i32, y: i32) -> Result<()> {
+        #[cfg(test)]
+        if let Some(moves) = &self.test_absolute_mouse_moves {
+            moves
+                .lock()
+                .expect("test mouse move lock")
+                .push(crate::screen::Position { x, y });
+            return Ok(());
+        }
+        crate::screen::move_to(x, y)
+    }
+
+    fn move_to_optional_position(&self, x: Option<i32>, y: Option<i32>) -> Result<()> {
         match (x, y) {
-            (Some(x), Some(y)) => crate::screen::move_to(x, y),
+            (Some(x), Some(y)) => self.move_to_position(x, y),
             (None, None) => Ok(()),
             _ => Err(Error::InvalidAction(
                 "Fields 'x' and 'y' must be provided together".into(),
@@ -1916,7 +2023,7 @@ impl AgentHID {
         if let Err(error) = self.control.checkpoint() {
             return AgentResult::from_error(error);
         }
-        if let Err(error) = Self::move_to_optional_position(x, y) {
+        if let Err(error) = self.move_to_optional_position(x, y) {
             return AgentResult::from_error(error);
         }
         if double {
@@ -1945,7 +2052,7 @@ impl AgentHID {
         if let Err(error) = self.control.checkpoint() {
             return AgentResult::from_error(error);
         }
-        if let Err(error) = Self::move_to_optional_position(x, y) {
+        if let Err(error) = self.move_to_optional_position(x, y) {
             return AgentResult::from_error(error);
         }
         if let Err(error) = self.ensure_mouse() {
@@ -2052,6 +2159,23 @@ impl AgentHID {
             Ok(_) => AgentResult::ok(),
             Err(e) => AgentResult::from_error(e),
         }
+    }
+
+    fn type_text_at(&mut self, x: i32, y: i32, text: &str, interval: Option<u64>) -> AgentResult {
+        if let Err(error) = self.control.checkpoint() {
+            return AgentResult::from_error(error);
+        }
+        if let Err(error) = self.move_to_position(x, y) {
+            return AgentResult::from_error(error);
+        }
+        let clicked = self.mouse_click(Some("left".into()));
+        if !clicked.success {
+            return clicked;
+        }
+        if let Err(error) = self.control.checkpoint() {
+            return AgentResult::from_error(error);
+        }
+        self.type_text_with_interval(text, interval)
     }
 
     fn type_text_with_interval(&mut self, text: &str, interval: Option<u64>) -> AgentResult {
@@ -2425,41 +2549,51 @@ impl AgentHID {
             Ok(capture) => capture,
             Err(error) => return AgentResult::from_error(error),
         };
-        let metadata = capture.metadata.clone();
-        let image = match crate::template::GrayImage::from_png(&capture.png) {
-            Ok(image) => image,
-            Err(error) => return AgentResult::from_error(error),
-        };
-        if image.width() != metadata.pixel_width || image.height() != metadata.pixel_height {
-            return AgentResult::from_error(Error::ScreenshotFailed(
-                "Capture metadata does not match decoded PNG dimensions".into(),
-            ));
-        }
-        let outcome = match crate::template::find_template_with_options(
-            &image,
+        let search = match crate::target::search_image_capture(
+            &capture,
             &request.template,
             &request.options,
         ) {
-            Ok(outcome) => outcome,
+            Ok(search) => search,
             Err(error) => return AgentResult::from_error(error),
         };
-        let mut matches = Vec::with_capacity(outcome.matches.len());
-        for matched in outcome.matches {
-            match matched.to_logical(
-                &image,
-                metadata.bounds.x,
-                metadata.bounds.y,
-                metadata.bounds.width,
-                metadata.bounds.height,
-            ) {
-                Ok(matched) => matches.push(matched),
-                Err(error) => return AgentResult::from_error(error),
-            }
-        }
-        let mut result = AgentResult::with_image_matches(matches, request.include_matches);
-        result.capture = Some(metadata);
+        let mut result = AgentResult::with_image_matches(search.matches, request.include_matches);
+        result.capture = Some(search.metadata);
         if request.diagnostics {
-            result.diagnostics = Some(AgentDiagnostics::Match(outcome.diagnostics));
+            result.diagnostics = Some(AgentDiagnostics::Match(search.diagnostics));
+        }
+        result
+    }
+
+    fn wait_for_condition(
+        &self,
+        condition: &crate::condition::Condition,
+        wait: crate::agent_wire::WaitOptions,
+    ) -> AgentResult {
+        let started = std::time::Instant::now();
+        let outcome = poll_condition(
+            condition,
+            wait,
+            &mut crate::condition::NativeConditionProvider,
+            || started.elapsed(),
+            |duration| self.control.sleep(duration),
+        );
+        let diagnostics = outcome
+            .as_ref()
+            .ok()
+            .map(|outcome| outcome.diagnostics.clone());
+        let mut result = match outcome {
+            Ok(PollOutcome {
+                value: Some(()), ..
+            }) => AgentResult::ok(),
+            Ok(PollOutcome { value: None, .. }) => AgentResult::err(
+                AgentErrorCode::Timeout,
+                "Condition did not match before the deadline",
+            ),
+            Err(error) => AgentResult::from_error(error),
+        };
+        if let (true, Some(diagnostics)) = (wait.diagnostics, diagnostics) {
+            result.diagnostics = Some(AgentDiagnostics::Wait(diagnostics));
         }
         result
     }
@@ -2916,6 +3050,9 @@ mod tests {
             r#"{"action":"screenshot"}"#,
             r#"{"action":"window_list"}"#,
             r#"{"action":"wait_for_element","title":"Fixture","timeout_ms":0}"#,
+            r#"{"action":"click","target":{"window_id":"42","role":"button","name":"Run"}}"#,
+            r#"{"action":"type","text":"fixture","target":{"window_id":"42","role":"text_field","name":"Input"}}"#,
+            r#"{"action":"wait_for","condition":{"all":[{"cursor":{"x":0}},{"not":{"window":{"id":"42"}}}]},"timeout_ms":0}"#,
         ] {
             let result =
                 agent.execute_json(&format!(r#"{{"action":"validate","request":{request}}}"#));
@@ -2943,6 +3080,7 @@ mod tests {
             r#"{"action":"observe"}"#,
             r#"{"action":"observe","scope":{"displays":false,"capture":{"region":{"x":0,"y":0,"width":10,"height":10}}}}"#,
             r#"{"action":"act","action_id":"fixture-1","request":{"action":"key_up","key":"a"},"preconditions":{"state_version":0},"verify":{"window":{"id":"42","exists":true},"timeout_ms":0}}"#,
+            r#"{"action":"act","action_id":"fixture-1","request":{"action":"position"},"verify":{"condition":{"cursor":{"x":0}},"timeout_ms":0}}"#,
             r#"{"action":"cancel","action_id":"fixture-1"}"#,
         ] {
             let result =
@@ -2992,6 +3130,9 @@ mod tests {
             r#"{"action":"act","action_id":"recursive","request":{"action":"cancel","action_id":"other"}}"#,
             r#"{"action":"act","action_id":"wrong-target","request":{"action":"click"},"preconditions":{"window":{"id":"42"}}}"#,
             r#"{"action":"act","action_id":"bad-verify","request":{"action":"key_up","key":"a"},"verify":{"window":{"id":"42","exists":false,"title":"contradiction"}}}"#,
+            r#"{"action":"act","action_id":"bad-condition","request":{"action":"position"},"verify":{"condition":{"cursor":{}}}}"#,
+            r#"{"action":"act","action_id":"mixed-verify","request":{"action":"position"},"verify":{"window":{"id":"42"},"condition":{"cursor":{"x":0}}}}"#,
+            r#"{"action":"act","action_id":"condition-extra","request":{"action":"position"},"verify":{"condition":{"cursor":{"x":0}},"extra":true}}"#,
             r#"{"action":"act","action_id":"unknown-field","request":{"action":"key_up","key":"a"},"unknown":true}"#,
         ] {
             let result = agent.execute_json(request);
@@ -3017,11 +3158,92 @@ mod tests {
     }
 
     #[test]
+    fn targeted_wire_schema_rejects_conflicts_and_unknown_fields_without_devices() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        for request in [
+            r#"{"action":"click","x":10,"y":20,"target":{"window_id":"42","role":"button"}}"#,
+            r#"{"action":"click","target":{"window_id":"42"}}"#,
+            r#"{"action":"click","target":{"window_id":"42","role":"button","unknown":true}}"#,
+            r#"{"action":"double_click","target":{"window_id":"42","role":"button"}}"#,
+            r#"{"action":"type","text":"abc","target":{"window_id":"42","role":"unknown"}}"#,
+            r#"{"action":"type","text":"abc","target":{"window_id":"42","role":"text_field","extra":true}}"#,
+        ] {
+            let mut agent = AgentHID::new();
+            let result = agent.execute_json(request);
+            assert_eq!(
+                result.error,
+                Some(AgentErrorCode::InvalidParams),
+                "{request}: {result:?}"
+            );
+            assert_eq!(agent.state_version, 0);
+        }
+    }
+
+    #[test]
+    fn targeted_static_failures_and_preflight_never_resolve_or_emit() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let provider = FakeTargetProvider::default();
+        let backend = crate::platform::test::RecordingBackend::default();
+        let (mut agent, moves) = targeted_agent(provider.clone(), backend.clone());
+        let invalid = agent.execute_json(
+            r#"{"action":"type","text":"A你B","target":{"window_id":"42","role":"text_field"}}"#,
+        );
+        assert_eq!(invalid.error, Some(AgentErrorCode::UnsupportedCharacter));
+        let preflight = agent.execute_json(
+            r#"{"action":"preflight","request":{"action":"click","target":{"window_id":"42","role":"button","name":"Run"}}}"#,
+        );
+        assert!(preflight.success, "{preflight:?}");
+        assert_eq!(provider.state.lock().unwrap().calls, 0);
+        assert_eq!(agent.state_version, 0);
+        assert!(reports(&backend).is_empty());
+        assert!(moves.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn targeted_cancellation_after_resolution_stops_before_input() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let provider = FakeTargetProvider::default();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.trees.push_back(Ok((
+                fixture_tree(vec![fixture_element("Run", 10.0, 10.0, true)]),
+                false,
+            )));
+            state.cancel_after_tree = Some("target-cancel-after-resolve".into());
+        }
+        let backend = crate::platform::test::RecordingBackend::default();
+        let (mut agent, moves) = targeted_agent(provider, backend.clone());
+        let result = agent.execute_json(&act("target-cancel-after-resolve", target_request("Run")));
+        assert_eq!(result.error, Some(AgentErrorCode::Cancelled));
+        assert_eq!(agent.state_version, 0);
+        assert!(reports(&backend).is_empty());
+        assert!(moves.lock().unwrap().is_empty());
+        assert_eq!(
+            result.receipt.unwrap().submission.status,
+            crate::engine::SubmissionStatus::NotAttempted
+        );
+    }
+
+    #[test]
     fn capability_requirements_are_derived_from_normalized_actions() {
         for (json, expected) in [
             (r#"{"action":"position"}"#, vec!["cursor"]),
             (r#"{"action":"key_down","key":"a"}"#, vec!["keyboard"]),
             (r#"{"action":"swipe_up"}"#, vec!["mouse", "displays"]),
+            (
+                r#"{"action":"click","target":{"window_id":"42","role":"button","name":"Run"}}"#,
+                vec!["mouse", "element_target", "accessibility", "displays"],
+            ),
+            (
+                r#"{"action":"type","text":"abc","target":{"window_id":"42","role":"text_field","name":"Input"}}"#,
+                vec![
+                    "keyboard",
+                    "mouse",
+                    "element_target",
+                    "accessibility",
+                    "displays",
+                ],
+            ),
             (
                 r#"{"action":"window_move","id":"42","x":1,"y":2}"#,
                 vec!["window_read", "window_write"],
@@ -3030,10 +3252,76 @@ mod tests {
                 r#"{"action":"screenshot","display":"primary"}"#,
                 vec!["capture", "displays"],
             ),
+            (
+                r#"{"action":"wait_for","condition":{"all":[{"cursor":{"x":0}},{"window":{"id":"42"}}]}}"#,
+                vec!["cursor", "window_read"],
+            ),
         ] {
             let action = crate::agent_wire::parse(json).unwrap();
             assert_eq!(AgentHID::required_capabilities(&action), expected, "{json}");
         }
+    }
+
+    #[test]
+    fn condition_wait_and_verification_have_distinct_timeouts_without_revision_churn() {
+        let mut agent = AgentHID::new();
+        let cursor = crate::screen::position().unwrap();
+        let mismatch = if cursor.x == i32::MAX {
+            i32::MIN
+        } else {
+            cursor.x + 1
+        };
+        let request = serde_json::json!({
+            "action": "wait_for",
+            "condition": {"cursor": {"x": mismatch}},
+            "timeout_ms": 0,
+            "diagnostics": true
+        })
+        .to_string();
+        let result = agent.execute_json(&request);
+        assert_eq!(result.error, Some(AgentErrorCode::Timeout));
+        assert_eq!(
+            result.diagnostics,
+            Some(AgentDiagnostics::Wait(super::WaitDiagnostics {
+                attempts: 1,
+                elapsed_ms: 0
+            }))
+        );
+        assert_eq!(agent.state_version, 0);
+
+        let request = serde_json::json!({
+            "action": "act",
+            "action_id": "condition-verification-timeout",
+            "request": {"action": "failsafe_status"},
+            "verify": {
+                "condition": {"cursor": {"x": mismatch}},
+                "timeout_ms": 0
+            }
+        })
+        .to_string();
+        let result = agent.execute_json(&request);
+        assert_eq!(result.error, Some(AgentErrorCode::VerificationFailed));
+        assert_eq!(agent.state_version, 0);
+        let receipt = result.receipt.unwrap();
+        assert_eq!(
+            receipt.verification.status,
+            crate::engine::VerificationStatus::Failed
+        );
+        assert_eq!(
+            receipt.submission.status,
+            crate::engine::SubmissionStatus::NotApplicable
+        );
+
+        let request = serde_json::json!({
+            "action": "wait_for",
+            "condition": {"cursor": {"x": cursor.x, "y": cursor.y}},
+            "timeout_ms": 0,
+            "diagnostics": true
+        })
+        .to_string();
+        let result = agent.execute_json(&request);
+        assert!(result.success, "{result:?}");
+        assert_eq!(agent.state_version, 0);
     }
 
     #[test]
@@ -3150,6 +3438,367 @@ mod tests {
 
     fn reports(backend: &crate::platform::test::RecordingBackend) -> Vec<Vec<u8>> {
         backend.reports.lock().unwrap().clone()
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeTargetProvider {
+        state: std::sync::Arc<std::sync::Mutex<FakeTargetState>>,
+    }
+
+    #[derive(Default)]
+    struct FakeTargetState {
+        trees: std::collections::VecDeque<
+            crate::error::Result<(crate::accessibility::UIElement, bool)>,
+        >,
+        calls: usize,
+        cancel_after_tree: Option<String>,
+    }
+
+    impl crate::target::ElementTargetProvider for FakeTargetProvider {
+        fn element_tree(
+            &mut self,
+            _window_id: &str,
+            _depth: u32,
+            _max_elements: usize,
+        ) -> crate::error::Result<(crate::accessibility::UIElement, bool)> {
+            let mut state = self.state.lock().unwrap();
+            state.calls += 1;
+            let tree = state.trees.pop_front().unwrap_or_else(|| {
+                Err(Error::TargetStale(
+                    "injected native element invalidation".into(),
+                ))
+            });
+            if let Some(action_id) = state.cancel_after_tree.take() {
+                AgentHID::cancel_action(&action_id);
+            }
+            tree
+        }
+
+        fn displays(&mut self) -> crate::error::Result<Vec<crate::geometry::DisplayInfo>> {
+            Ok(vec![crate::geometry::DisplayInfo {
+                id: "test".into(),
+                bounds: crate::geometry::LogicalRect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 500,
+                },
+                primary: true,
+            }])
+        }
+    }
+
+    fn fixture_element(
+        name: &str,
+        x: f64,
+        y: f64,
+        enabled: bool,
+    ) -> crate::accessibility::UIElement {
+        crate::accessibility::UIElement {
+            role: "button".into(),
+            native_role: Some("AXButton".into()),
+            window_id: Some("42".into()),
+            title: Some(name.into()),
+            value: None,
+            description: None,
+            enabled: Some(enabled),
+            focused: None,
+            bounds: Some(crate::accessibility::Bounds {
+                x,
+                y,
+                width: 20.0,
+                height: 20.0,
+            }),
+            children: Vec::new(),
+            actions: None,
+        }
+    }
+
+    fn fixture_tree(
+        children: Vec<crate::accessibility::UIElement>,
+    ) -> crate::accessibility::UIElement {
+        crate::accessibility::UIElement {
+            role: "window".into(),
+            native_role: Some("AXWindow".into()),
+            window_id: Some("42".into()),
+            title: Some("Fixture".into()),
+            value: None,
+            description: None,
+            enabled: Some(true),
+            focused: None,
+            bounds: None,
+            children,
+            actions: None,
+        }
+    }
+
+    fn targeted_agent(
+        provider: FakeTargetProvider,
+        backend: crate::platform::test::RecordingBackend,
+    ) -> (
+        AgentHID,
+        std::sync::Arc<std::sync::Mutex<Vec<crate::screen::Position>>>,
+    ) {
+        let moves = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut agent = recording_agent(backend.clone());
+        agent.keyboard = crate::keyboard::Keyboard::with_test_backend(backend);
+        agent.keyboard_created = true;
+        agent.test_element_target_provider = Some(Box::new(provider));
+        agent.test_absolute_mouse_moves = Some(moves.clone());
+        (agent, moves)
+    }
+
+    fn target_request(name: &str) -> serde_json::Value {
+        serde_json::json!({
+            "action": "click",
+            "target": {"window_id": "42", "role": "button", "name": name}
+        })
+    }
+
+    #[test]
+    fn targeted_resolution_failures_emit_no_input_or_revision() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        for (name, tree, error) in [
+            (
+                "missing",
+                Ok((fixture_tree(Vec::new()), false)),
+                AgentErrorCode::TargetNotFound,
+            ),
+            (
+                "ambiguous",
+                Ok((
+                    fixture_tree(vec![
+                        fixture_element("Run", 10.0, 10.0, true),
+                        fixture_element("Run", 100.0, 10.0, true),
+                    ]),
+                    false,
+                )),
+                AgentErrorCode::InvalidParams,
+            ),
+            (
+                "truncated",
+                Ok((
+                    fixture_tree(vec![fixture_element("Run", 10.0, 10.0, true)]),
+                    true,
+                )),
+                AgentErrorCode::InvalidParams,
+            ),
+            (
+                "disabled",
+                Ok((
+                    fixture_tree(vec![fixture_element("Run", 10.0, 10.0, false)]),
+                    false,
+                )),
+                AgentErrorCode::InvalidParams,
+            ),
+            (
+                "off-display",
+                Ok((
+                    fixture_tree(vec![fixture_element("Run", 900.0, 10.0, true)]),
+                    false,
+                )),
+                AgentErrorCode::InvalidParams,
+            ),
+            (
+                "stale",
+                Err(Error::TargetStale("native element disappeared".into())),
+                AgentErrorCode::TargetStale,
+            ),
+        ] {
+            let provider = FakeTargetProvider::default();
+            provider.state.lock().unwrap().trees.push_back(tree);
+            let backend = crate::platform::test::RecordingBackend::default();
+            let (mut agent, moves) = targeted_agent(provider, backend.clone());
+            let result = agent.execute_json(&act(name, target_request("Run")));
+            assert_eq!(result.error, Some(error), "{name}: {result:?}");
+            assert_eq!(agent.state_version, 0, "{name}");
+            assert!(reports(&backend).is_empty(), "{name}");
+            assert!(moves.lock().unwrap().is_empty(), "{name}");
+            let receipt = result.receipt.unwrap();
+            assert_eq!(receipt.state_version, 0, "{name}");
+            assert_eq!(
+                receipt.submission.status,
+                crate::engine::SubmissionStatus::NotAttempted,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn targeted_clicks_resolve_fresh_names_and_positions() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let provider = FakeTargetProvider::default();
+        {
+            let mut state = provider.state.lock().unwrap();
+            state.trees.push_back(Ok((
+                fixture_tree(vec![fixture_element("Run", 10.0, 20.0, true)]),
+                false,
+            )));
+            state.trees.push_back(Ok((
+                fixture_tree(vec![fixture_element("Renamed", 200.0, 20.0, true)]),
+                false,
+            )));
+            state.trees.push_back(Ok((
+                fixture_tree(vec![fixture_element("Run", 300.0, 20.0, true)]),
+                false,
+            )));
+        }
+        let backend = crate::platform::test::RecordingBackend::default();
+        let (mut agent, moves) = targeted_agent(provider.clone(), backend.clone());
+        assert!(
+            agent
+                .execute_json(&act("target-old", target_request("Run")))
+                .success
+        );
+        let first = moves.lock().unwrap()[0];
+        assert_eq!((first.x, first.y), (20, 30));
+
+        let renamed = agent.execute_json(&act("target-renamed", target_request("Run")));
+        assert_eq!(renamed.error, Some(AgentErrorCode::TargetNotFound));
+        assert_eq!(agent.state_version, 1);
+        assert_eq!(reports(&backend).len(), 2);
+        assert_eq!(moves.lock().unwrap().len(), 1);
+
+        assert!(
+            agent
+                .execute_json(&act("target-moved", target_request("Run")))
+                .success
+        );
+        let second = moves.lock().unwrap()[1];
+        assert_eq!((second.x, second.y), (310, 30));
+        assert_eq!(agent.state_version, 2);
+        assert_eq!(provider.state.lock().unwrap().calls, 3);
+    }
+
+    #[test]
+    fn targeted_type_clicks_before_keyboard_and_preserves_partial_submission() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let request = serde_json::json!({
+            "action": "type",
+            "text": "A",
+            "target": {"window_id": "42", "role": "text_field", "name": "Input"}
+        });
+        let provider = FakeTargetProvider::default();
+        provider.state.lock().unwrap().trees.push_back(Ok((
+            fixture_tree(vec![crate::accessibility::UIElement {
+                native_role: Some("AXTextField".into()),
+                role: "text_field".into(),
+                title: Some("Input".into()),
+                ..fixture_element("Input", 30.0, 40.0, true)
+            }]),
+            false,
+        )));
+        let backend = crate::platform::test::RecordingBackend::default();
+        let (mut agent, moves) = targeted_agent(provider, backend.clone());
+        let result = agent.execute_json(&act("target-type-order", request.clone()));
+        assert!(result.success, "{result:?}");
+        let point = moves.lock().unwrap()[0];
+        assert_eq!((point.x, point.y), (40, 50));
+        let normal_reports = reports(&backend);
+        assert_eq!(normal_reports.len(), 6);
+        assert!(normal_reports[..2].iter().all(|report| report.len() == 4));
+        assert!(normal_reports[2..].iter().all(|report| report.len() == 8));
+        assert_eq!(normal_reports[0][0], crate::MouseButton::LEFT.bits());
+        assert_eq!(normal_reports[1][0], 0);
+
+        let provider = FakeTargetProvider::default();
+        provider.state.lock().unwrap().trees.push_back(Ok((
+            fixture_tree(vec![crate::accessibility::UIElement {
+                native_role: Some("AXTextField".into()),
+                role: "text_field".into(),
+                title: Some("Input".into()),
+                ..fixture_element("Input", 30.0, 40.0, true)
+            }]),
+            false,
+        )));
+        let backend = crate::platform::test::RecordingBackend::failing(2);
+        let (mut agent, _) = targeted_agent(provider, backend.clone());
+        let result = agent.execute_json(&act("target-type-partial", request));
+        assert!(!result.success, "{result:?}");
+        let receipt = result.receipt.unwrap();
+        assert_eq!(receipt.state_version, 1);
+        assert_eq!(
+            receipt.submission.status,
+            crate::engine::SubmissionStatus::Partial
+        );
+        assert_eq!(receipt.cleanup.status, crate::engine::CleanupStatus::Passed);
+        assert_eq!(reports(&backend)[..2].len(), 2);
+    }
+
+    #[test]
+    fn targeted_click_verification_failure_keeps_the_click_receipt() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let provider = FakeTargetProvider::default();
+        provider.state.lock().unwrap().trees.push_back(Ok((
+            fixture_tree(vec![fixture_element("Run", 10.0, 10.0, true)]),
+            false,
+        )));
+        let backend = crate::platform::test::RecordingBackend::default();
+        let (mut agent, moves) = targeted_agent(provider, backend.clone());
+        let cursor = crate::screen::position().unwrap();
+        let mismatch = if cursor.x == i32::MAX {
+            i32::MIN
+        } else {
+            cursor.x + 1
+        };
+        let request = serde_json::json!({
+            "action": "act",
+            "action_id": "target-wrong-verifier",
+            "request": target_request("Run"),
+            "verify": {"condition": {"cursor": {"x": mismatch}}, "timeout_ms": 0}
+        })
+        .to_string();
+        let result = agent.execute_json(&request);
+        assert_eq!(result.error, Some(AgentErrorCode::VerificationFailed));
+        assert_eq!(moves.lock().unwrap().len(), 1);
+        assert!(reports(&backend).len() >= 2);
+        let receipt = result.receipt.unwrap();
+        assert_eq!(receipt.state_version, 1);
+        assert_eq!(
+            receipt.submission.status,
+            crate::engine::SubmissionStatus::Emitted
+        );
+        assert_eq!(
+            receipt.verification.status,
+            crate::engine::VerificationStatus::Failed
+        );
+    }
+
+    #[test]
+    fn act_condition_verification_failure_preserves_submission_and_revision() {
+        let _serial = EXECUTION_TEST_LOCK.lock().unwrap();
+        let backend = crate::platform::test::RecordingBackend::default();
+        let mut agent = recording_agent(backend.clone());
+        let cursor = crate::screen::position().unwrap();
+        let mismatch = if cursor.x == i32::MAX {
+            i32::MIN
+        } else {
+            cursor.x + 1
+        };
+        let request = serde_json::json!({
+            "action": "act",
+            "action_id": "test-condition-verification",
+            "request": {"action": "mouse_move", "x": 300, "y": 0},
+            "verify": {
+                "condition": {"cursor": {"x": mismatch}},
+                "timeout_ms": 0
+            }
+        })
+        .to_string();
+        let result = agent.execute_json(&request);
+        assert_eq!(result.error, Some(AgentErrorCode::VerificationFailed));
+        let receipt = result.receipt.unwrap();
+        assert_eq!(receipt.state_version, 1);
+        assert_eq!(
+            receipt.submission.status,
+            crate::engine::SubmissionStatus::Emitted
+        );
+        assert_eq!(
+            receipt.verification.status,
+            crate::engine::VerificationStatus::Failed
+        );
+        assert_eq!(receipt.cleanup.status, crate::engine::CleanupStatus::Passed);
+        assert!(!reports(&backend).is_empty());
     }
 
     #[test]
