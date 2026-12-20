@@ -3286,13 +3286,11 @@ mod tests {
         .to_string();
         let result = agent.execute_json(&request);
         assert_eq!(result.error, Some(AgentErrorCode::Timeout));
-        assert_eq!(
-            result.diagnostics,
-            Some(AgentDiagnostics::Wait(super::WaitDiagnostics {
-                attempts: 1,
-                elapsed_ms: 0
-            }))
-        );
+        let Some(AgentDiagnostics::Wait(wait)) = result.diagnostics else {
+            panic!("wait_for must return wait diagnostics");
+        };
+        // A native cursor probe has platform-dependent latency even with a zero timeout.
+        assert_eq!(wait.attempts, 1);
         assert_eq!(agent.state_version, 0);
 
         let request = serde_json::json!({
