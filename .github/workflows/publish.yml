@@ -50,14 +50,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install Linux native build dependencies
+      - name: Install Linux native build and test dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libx11-dev xdotool xvfb
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test workspace in an isolated Linux display
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --workspace
       - name: Test workspace
+        if: runner.os != 'Linux'
         run: cargo test --workspace
       - name: Compile desktop acceptance with authorization closed
         run: cargo test -p usehid --features desktop-acceptance --test desktop_acceptance

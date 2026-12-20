@@ -1,6 +1,6 @@
 {
   "name": "usehid-win32-x64-msvc",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "useHID Agent v1 native binding for Windows x64 MSVC",
   "main": "index.js",
   "files": [

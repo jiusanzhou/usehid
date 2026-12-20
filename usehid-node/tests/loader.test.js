@@ -8,6 +8,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
+const { version } = require(path.join(root, 'package.json'));
 
 function runWithPlatform(platform, arch) {
   return spawnSync(
@@ -62,7 +63,10 @@ test('a missing platform package reports the exact optional dependency to instal
   const result = constructIn(directory);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /native package .* is missing/);
-  assert.match(result.stderr, /Expected optional dependency usehid-.*@0\.2\.0/);
+  assert.match(
+    result.stderr,
+    new RegExp(`Expected optional dependency usehid-.*@${version.replaceAll('.', '\\.')}`),
+  );
   assert.match(result.stderr, /Reinstall usehid with optional dependencies enabled/);
 });
 
@@ -82,7 +86,7 @@ test('a broken platform package reports the artifact and original loader error',
   fs.mkdirSync(nativePackage, { recursive: true });
   fs.writeFileSync(path.join(nativePackage, 'package.json'), JSON.stringify({
     name: packageName,
-    version: '0.2.0',
+    version,
     main: 'index.js',
   }));
   fs.writeFileSync(path.join(nativePackage, 'index.js'), `module.exports = require('./${artifact}');\n`);

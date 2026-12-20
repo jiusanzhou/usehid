@@ -1,6 +1,6 @@
 {
   "name": "usehid-linux-x64-gnu",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "useHID Agent v1 native binding for Linux x64 glibc",
   "main": "index.js",
   "files": [

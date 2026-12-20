@@ -807,7 +807,7 @@ checksum = "7264e107f553ccae879d21fbea1d6724ac785e8c3bfc762137959b5802826ef3"
 
 [[package]]
 name = "usehid"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "bitflags 2.11.0",
@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "usehid-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "serde",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "usehid-ffi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "usehid-node"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "napi",
  "napi-build",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "usehid-python"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pyo3",
  "serde_json",

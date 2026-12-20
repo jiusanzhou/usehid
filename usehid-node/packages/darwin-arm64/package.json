@@ -1,6 +1,6 @@
 {
   "name": "usehid-darwin-arm64",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "useHID Agent v1 native binding for macOS arm64",
   "main": "index.js",
   "files": [

@@ -29,7 +29,7 @@ import (
 
 const (
 	// Version is the Go binding API version.
-	Version = "0.2.0"
+	Version = "0.3.0"
 	// AgentABIVersion is the C ABI version required by this Go package.
 	AgentABIVersion uint32 = 1
 )
