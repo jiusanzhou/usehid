@@ -118,3 +118,14 @@ cargo test -p usehid --features desktop-acceptance --examples test_owned_ \
 ```
 
 These tests never intentionally select existing user windows or capture the full host desktop. Fixture processes and temporary output directories are cleaned up on drop. macOS may clamp a normal fixture window to a display edge instead of permitting a fully off-screen starting position; in that case the rescue test explicitly reports that rescue execution remains unverified rather than claiming a pass.
+
+The browser harness starts Chrome/Chromium directly with a new temporary `user-data-dir`, an explicit app window, and renderer accessibility. It never opens Spotlight, an address bar, an external website, an existing profile, or an existing tab. The loopback form uses only local HTTP; its server-side POST record independently proves application processing. Both the successful case and the intentionally incorrect-verifier case run in separate browser processes and profiles.
+
+```bash
+USEHID_BROWSER_ACCEPTANCE=I_AUTHORIZE_ISOLATED_BROWSER_CHANGES \
+cargo test -p usehid --features desktop-acceptance \
+  --test browser_acceptance test_owned_browser_semantic_submission \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Use `USEHID_BROWSER_BINARY` to select a Chrome/Chromium executable if the standard macOS/Windows installation paths are not available. The `agent_browse` example uses this same harness. The Linux ignored test requires `USEHID_DESKTOP_ACCEPTANCE`, returns `unsupported_platform` before input, and does not launch a browser. Browser tests run only on explicitly provisioned interactive macOS/Windows runners; an ignored test or an unavailable runner is not a platform pass.

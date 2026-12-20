@@ -29,9 +29,86 @@ struct Fixture {
     directory: PathBuf,
     title: String,
     events: PathBuf,
+    commands: PathBuf,
 }
 
 impl Fixture {
+    fn spawn_semantic() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::spawn_native()
+        }
+        #[cfg(not(target_os = "macos"))]
+        Self::spawn()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn spawn_native() -> Self {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let title = format!("useHID-acceptance-{}-{unique}", std::process::id());
+        let directory = std::env::temp_dir().join(format!("usehid-acceptance-{unique}"));
+        std::fs::create_dir(&directory).unwrap();
+        let ready = directory.join("ready.json");
+        let events = directory.join("events.jsonl");
+        let commands = directory.join("commands.jsonl");
+        let executable = directory.join("fixture");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fixtures/desktop/acceptance_fixture_macos.swift");
+        let compiled = Command::new("xcrun")
+            .arg("swiftc")
+            .arg(source)
+            .args(["-o"])
+            .arg(&executable)
+            .status()
+            .expect("compile the test-owned native fixture");
+        assert!(compiled.success(), "native fixture compilation failed");
+        Self::spawn_process(
+            &mut Command::new(executable),
+            title,
+            directory,
+            events,
+            commands,
+            ready,
+        )
+    }
+
+    fn spawn_process(
+        command: &mut Command,
+        title: String,
+        directory: PathBuf,
+        events: PathBuf,
+        commands: PathBuf,
+        ready: PathBuf,
+    ) -> Self {
+        assert!(
+            is_authorized(),
+            "desktop acceptance requires the exact token"
+        );
+        let child = command
+            .arg("--title")
+            .arg(&title)
+            .arg("--ready")
+            .arg(&ready)
+            .arg("--events")
+            .arg(&events)
+            .arg("--commands")
+            .arg(&commands)
+            .spawn()
+            .expect("start the test-owned fixture");
+        let mut guard = Self {
+            child,
+            directory,
+            title,
+            events,
+            commands,
+        };
+        guard.wait_until_ready(&ready);
+        guard
+    }
+
     fn spawn() -> Self {
         assert!(
             is_authorized(),
@@ -46,6 +123,7 @@ impl Fixture {
         std::fs::create_dir(&directory).unwrap();
         let ready = directory.join("ready.json");
         let events = directory.join("events.jsonl");
+        let commands = directory.join("commands.jsonl");
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/desktop/acceptance_fixture.py");
         let python =
@@ -58,6 +136,8 @@ impl Fixture {
             .arg(&ready)
             .arg("--events")
             .arg(&events)
+            .arg("--commands")
+            .arg(&commands)
             .spawn()
             .expect("start the test-owned fixture with a provisioned Python/Tk");
         let mut guard = Self {
@@ -65,6 +145,7 @@ impl Fixture {
             directory,
             title,
             events,
+            commands,
         };
         guard.wait_until_ready(&ready);
         guard
@@ -117,6 +198,83 @@ impl Fixture {
             assert!(
                 Instant::now() < deadline,
                 "fixture did not independently record the expected {kind} event after index {start}: {events:?}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn app_action_count(&self, control: &str) -> usize {
+        self.recorded_events()
+            .iter()
+            .filter(|event| {
+                event["kind"] == "app_action"
+                    && event["control"] == control
+                    && event["title"] == self.title
+            })
+            .count()
+    }
+
+    fn wait_for_app_actions(&self, control: &str, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.app_action_count(control) < count {
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not independently record {count} {control} actions: {:?}",
+                self.recorded_events()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn wait_for_app_text(&self, value: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let events = self.recorded_events();
+            if events.iter().any(|event| {
+                event["kind"] == "app_text"
+                    && event["title"] == self.title
+                    && event["value"] == value
+            }) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture did not independently receive text {value:?}: {events:?}"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn control(&self, kind: &str, fields: serde_json::Value) -> usize {
+        use std::io::Write;
+        let start = self.recorded_events().len();
+        let mut command = serde_json::json!({"kind": kind});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.commands)
+            .unwrap();
+        writeln!(file, "{command}").unwrap();
+        start
+    }
+
+    fn wait_for_control(&self, kind: &str, start: usize) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let events = self.recorded_events();
+            if events.iter().skip(start).any(|event| {
+                event["kind"] == "fixture_control"
+                    && event["title"] == self.title
+                    && event["operation"]["kind"] == kind
+            }) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture command did not complete"
             );
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -340,6 +498,188 @@ fn test_owned_fixture_agent_workflow() {
     fixture.wait_for_recorded_event("key");
 }
 
+#[cfg(not(target_os = "linux"))]
+#[test]
+#[ignore = "requires explicit desktop authorization and a provisioned interactive runner"]
+fn test_owned_fixture_semantic_targets() {
+    let fixture = Fixture::spawn_semantic();
+    let mut agent = AgentHID::new();
+    reset_failsafe_inside_fixture(&fixture, &mut agent);
+    let waited = execute(
+        &mut agent,
+        serde_json::json!({"action": "wait_for_window", "title": fixture.title}),
+    );
+    let id = only_fixture_window(&waited, &fixture.title)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    focus_fixture(&fixture, &mut agent, &id);
+    execute(
+        &mut agent,
+        serde_json::json!({"action": "window_resize", "id": id, "width": 500, "height": 340}),
+    );
+    let primary = serde_json::json!({"window_id": id, "role": "button", "name": "Run", "depth": 8});
+    let revision = execute(
+        &mut agent,
+        serde_json::json!({"action": "observe", "scope": {"windows": false, "cursor": false}}),
+    )["snapshot"]["state_version"]
+        .as_u64()
+        .unwrap();
+    let clicked = execute(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-click",
+            "request": {"action": "click", "target": primary}
+        }),
+    );
+    assert_eq!(
+        clicked["receipt"]["state_version"].as_u64(),
+        Some(revision + 1)
+    );
+    fixture.wait_for_recorded_event("app_action");
+    assert_eq!(fixture.app_action_count("primary"), 1);
+
+    let typed = agent.execute_json(
+        &serde_json::json!({
+            "action": "act", "action_id": "semantic-type",
+            "request": {
+                "action": "type", "text": "fixture-typed",
+                "target": {"window_id": id, "role": "text_field", "depth": 8}
+            },
+            "verify": {
+                "condition": {"element": {"target": {
+                    "window_id": id, "role": "text_field", "value": "fixture-typed", "depth": 8
+                }}},
+                "timeout_ms": 3000
+            }
+        })
+        .to_string(),
+    );
+    assert!(
+        typed.success,
+        "targeted typing failed: {typed:?}; independent fixture log: {:?}",
+        fixture.recorded_events()
+    );
+    let typed = serde_json::to_value(typed).unwrap();
+    assert_eq!(typed["receipt"]["verification"]["status"], "passed");
+    fixture.wait_for_app_text("fixture-typed");
+
+    let ambiguous = execute_failure(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-ambiguous",
+            "request": {"action": "click", "target": {
+                "window_id": id, "role": "button", "name": "Duplicate", "depth": 8
+            }}
+        }),
+    );
+    assert_eq!(ambiguous["error"], "invalid_params");
+    assert!(ambiguous["message"]
+        .as_str()
+        .unwrap()
+        .contains("target_ambiguous"));
+    assert_eq!(fixture.app_action_count("duplicate"), 0);
+
+    let rename = fixture.control("rename", serde_json::json!({"name": "Renamed"}));
+    fixture.wait_for_control("rename", rename);
+    let renamed = execute_failure(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-renamed",
+            "request": {"action": "click", "target": primary}
+        }),
+    );
+    assert_eq!(renamed["error"], "target_not_found");
+    assert_eq!(fixture.app_action_count("primary"), 1);
+
+    let rename = fixture.control("rename", serde_json::json!({"name": "Run"}));
+    fixture.wait_for_control("rename", rename);
+    let moved = fixture.control("move", serde_json::json!({"x": 80, "y": 155}));
+    fixture.wait_for_control("move", moved);
+    execute(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-moved",
+            "request": {"action": "click", "target": primary}
+        }),
+    );
+    fixture.wait_for_app_actions("primary", 2);
+
+    let destroy = fixture.control("destroy", serde_json::json!({}));
+    fixture.wait_for_control("destroy", destroy);
+    let destroyed = execute_failure(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-destroyed",
+            "request": {"action": "click", "target": primary}
+        }),
+    );
+    assert!(matches!(
+        destroyed["error"].as_str(),
+        Some("target_not_found" | "target_stale")
+    ));
+    assert_eq!(fixture.app_action_count("primary"), 2);
+
+    // Recreate is deliberately not implicit: this separate fixture starts with one primary button.
+    let fixture = Fixture::spawn_semantic();
+    let mut agent = AgentHID::new();
+    reset_failsafe_inside_fixture(&fixture, &mut agent);
+    let waited = execute(
+        &mut agent,
+        serde_json::json!({"action": "wait_for_window", "title": fixture.title}),
+    );
+    let id = only_fixture_window(&waited, &fixture.title)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    focus_fixture(&fixture, &mut agent, &id);
+    let target = serde_json::json!({"window_id": id, "role": "button", "name": "Run", "depth": 8});
+    let wrong = execute_failure(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-wrong-verifier",
+            "request": {"action": "click", "target": target},
+            "verify": {
+                "condition": {"element": {"target": target, "exists": false}},
+                "timeout_ms": 0
+            }
+        }),
+    );
+    assert_eq!(wrong["error"], "verification_failed");
+    assert_eq!(wrong["receipt"]["submission"]["status"], "emitted");
+    assert_eq!(wrong["receipt"]["verification"]["status"], "failed");
+    fixture.wait_for_recorded_event("app_action");
+    assert_eq!(fixture.app_action_count("primary"), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires explicit desktop authorization and a provisioned interactive runner"]
+fn test_owned_fixture_semantic_target_is_explicitly_unsupported() {
+    let fixture = Fixture::spawn();
+    let mut agent = AgentHID::new();
+    let waited = execute(
+        &mut agent,
+        serde_json::json!({"action": "wait_for_window", "title": fixture.title}),
+    );
+    let id = only_fixture_window(&waited, &fixture.title)["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let result = execute_failure(
+        &mut agent,
+        serde_json::json!({
+            "action": "act", "action_id": "semantic-linux-unsupported",
+            "request": {"action": "click", "target": {
+                "window_id": id, "role": "button", "name": "Run"
+            }}
+        }),
+    );
+    assert_eq!(result["error"], "unsupported_platform");
+    assert_eq!(result["receipt"]["submission"]["status"], "not_attempted");
+    assert_eq!(fixture.app_action_count("primary"), 0);
+}
+
 #[test]
 #[ignore = "requires explicit desktop authorization and a provisioned interactive runner"]
 fn test_owned_fixture_mouse_and_keyboard_actions() {
@@ -540,7 +880,7 @@ fn test_owned_fixture_act_cancellation_releases_the_mouse() {
     );
     let window = only_fixture_window(&waited, &fixture.title);
     let id = window["id"].as_str().unwrap();
-    focus_fixture(&fixture, &mut agent, &id);
+    focus_fixture(&fixture, &mut agent, id);
     let bounds = window["bounds"].clone();
     let x = bounds["x"].as_i64().unwrap() + 80;
     let y = bounds["y"].as_i64().unwrap() + 90;

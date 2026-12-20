@@ -52,6 +52,22 @@ impl WindowTarget {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub(crate) fn with_ax_window<T>(
+    target: &WindowTarget,
+    f: impl FnOnce(*mut std::ffi::c_void) -> T,
+) -> Result<T> {
+    platform::with_ax_window(target, f)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn resolve_native_window(
+    target: &WindowTarget,
+) -> Result<windows::Win32::Foundation::HWND> {
+    platform::resolve_window(target)
+}
+
 pub fn list_windows() -> Result<Vec<WindowInfo>> {
     platform::list_windows()
 }

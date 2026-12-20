@@ -253,7 +253,7 @@ unsafe fn process_executable(hwnd: HWND) -> Option<String> {
     )
 }
 
-fn resolve_window(target: &WindowTarget) -> Result<HWND> {
+pub(super) fn resolve_window(target: &WindowTarget) -> Result<HWND> {
     let hwnd = match (&target.id, &target.title) {
         (Some(id), None) => {
             let raw = id.parse::<usize>().map_err(|_| {

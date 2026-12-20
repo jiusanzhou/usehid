@@ -9,12 +9,20 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UIElement {
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Bounds>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -69,7 +77,7 @@ impl UITreeOptions {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Debug)]
 struct TraversalState {
     max_elements: usize,
@@ -77,7 +85,7 @@ struct TraversalState {
     truncated: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl TraversalState {
     fn new(max_elements: usize) -> Self {
         Self {
@@ -89,7 +97,7 @@ impl TraversalState {
 }
 
 /// Build a preorder UI tree without materializing nodes outside either budget.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn build_bounded_tree<N, R, C>(
     node: &N,
     current_depth: u32,
@@ -97,23 +105,23 @@ fn build_bounded_tree<N, R, C>(
     state: &mut TraversalState,
     read: &mut R,
     children: &mut C,
-) -> UIElement
+) -> Result<UIElement>
 where
-    R: FnMut(&N) -> UIElement,
-    C: FnMut(&N) -> Vec<N>,
+    R: FnMut(&N) -> Result<UIElement>,
+    C: FnMut(&N, &UIElement) -> Result<Vec<N>>,
 {
     debug_assert!(state.element_count < state.max_elements);
 
-    let mut element = read(node);
+    let mut element = read(node)?;
     element.children.clear();
     state.element_count += 1;
 
     // Inspect immediate children even at a limit so truncation describes nodes
     // that actually exist rather than merely reporting that a limit was reached.
-    let child_nodes = children(node);
+    let child_nodes = children(node, &element)?;
     if current_depth >= max_depth {
         state.truncated |= !child_nodes.is_empty();
-        return element;
+        return Ok(element);
     }
 
     for child in child_nodes {
@@ -128,10 +136,10 @@ where
             state,
             read,
             children,
-        ));
+        )?);
     }
 
-    element
+    Ok(element)
 }
 
 /// Get a bounded UI tree and whether depth or the node budget omitted elements.
@@ -150,6 +158,22 @@ pub(crate) fn get_ui_tree_observed(
     };
     options.validate()?;
     platform::get_ui_tree_observed(options)
+}
+
+/// Resolve a fresh bounded tree below one explicit native window.
+#[allow(dead_code)]
+pub(crate) fn get_ui_tree_for_target(
+    window_id: &str,
+    depth: u32,
+    max_elements: usize,
+) -> Result<(UIElement, bool)> {
+    let options = UITreeOptions {
+        depth,
+        max_elements,
+        app: None,
+    };
+    options.validate()?;
+    platform::get_ui_tree_for_target(window_id, options)
 }
 
 #[cfg(target_os = "macos")]
@@ -179,9 +203,13 @@ fn find_matching(
         // Return a copy without children to keep results flat
         results.push(UIElement {
             role: element.role.clone(),
+            native_role: element.native_role.clone(),
+            window_id: element.window_id.clone(),
             title: element.title.clone(),
             value: element.value.clone(),
             description: element.description.clone(),
+            enabled: element.enabled,
+            focused: element.focused,
             bounds: element.bounds.clone(),
             children: Vec::new(),
             actions: element.actions.clone(),
@@ -215,7 +243,11 @@ mod platform {
     type pid_t = i32;
 
     const AX_ERROR_SUCCESS: AXError = 0;
+    const AX_ERROR_INVALID_UI_ELEMENT: AXError = -25202;
+    const AX_ERROR_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
+    const AX_ERROR_NOT_IMPLEMENTED: AXError = -25208;
     const AX_ERROR_API_DISABLED: AXError = -25211;
+    const AX_ERROR_NO_VALUE: AXError = -25212;
 
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
@@ -247,6 +279,8 @@ mod platform {
         ) -> bool;
         fn CFGetTypeID(cf: CFTypeRef) -> u64;
         fn CFStringGetTypeID() -> u64;
+        fn CFBooleanGetTypeID() -> u64;
+        fn CFBooleanGetValue(boolean: CFTypeRef) -> bool;
         fn CFArrayGetTypeID() -> u64;
         fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
         fn CFArrayGetValueAtIndex(array: CFArrayRef, idx: CFIndex) -> CFTypeRef;
@@ -342,6 +376,22 @@ mod platform {
         }
     }
 
+    fn get_ax_bool_attr(element: AXUIElementRef, attr: &str) -> Option<bool> {
+        unsafe {
+            let key = cfstr(attr);
+            let mut value: CFTypeRef = ptr::null();
+            let err = AXUIElementCopyAttributeValue(element, key, &mut value);
+            CFRelease(key as CFTypeRef);
+            if err != AX_ERROR_SUCCESS || value.is_null() {
+                return None;
+            }
+            let result =
+                (CFGetTypeID(value) == CFBooleanGetTypeID()).then(|| CFBooleanGetValue(value));
+            CFRelease(value);
+            result
+        }
+    }
+
     fn get_ax_bounds(element: AXUIElementRef) -> Option<Bounds> {
         unsafe {
             // Get position
@@ -426,7 +476,17 @@ mod platform {
         }
     }
 
-    fn get_ax_children(element: AXUIElementRef) -> Vec<RetainedAXUIElement> {
+    fn ax_children_are_missing(code: AXError) -> bool {
+        matches!(
+            code,
+            AX_ERROR_ATTRIBUTE_UNSUPPORTED | AX_ERROR_NOT_IMPLEMENTED | AX_ERROR_NO_VALUE
+        )
+    }
+
+    fn try_get_ax_children(
+        element: AXUIElementRef,
+        allow_missing: bool,
+    ) -> Result<Vec<RetainedAXUIElement>> {
         unsafe {
             let key = cfstr("AXChildren");
             let mut value: CFTypeRef = ptr::null();
@@ -436,16 +496,23 @@ mod platform {
                 if !value.is_null() {
                     CFRelease(value);
                 }
-                return Vec::new();
+                return if err == AX_ERROR_SUCCESS || (allow_missing && ax_children_are_missing(err))
+                {
+                    Ok(Vec::new())
+                } else {
+                    Err(ax_error("Read children", err))
+                };
             }
             if CFGetTypeID(value) != CFArrayGetTypeID() {
                 CFRelease(value);
-                return Vec::new();
+                return Err(Error::AccessibilityFailed(
+                    "AXChildren did not return a CFArray".into(),
+                ));
             }
             let count = CFArrayGetCount(value as CFArrayRef);
             let mut children = Vec::new();
-            for i in 0..count {
-                let child = CFArrayGetValueAtIndex(value as CFArrayRef, i);
+            for index in 0..count {
+                let child = CFArrayGetValueAtIndex(value as CFArrayRef, index);
                 if !child.is_null() {
                     CFRetain(child);
                     children.push(RetainedAXUIElement(child as AXUIElementRef));
@@ -453,8 +520,12 @@ mod platform {
             }
             // Each child now owns a retain, so the copied array can be released.
             CFRelease(value);
-            children
+            Ok(children)
         }
+    }
+
+    fn get_ax_children(element: AXUIElementRef) -> Vec<RetainedAXUIElement> {
+        try_get_ax_children(element, false).unwrap_or_default()
     }
 
     struct RetainedAXUIElement(AXUIElementRef);
@@ -466,11 +537,17 @@ mod platform {
     }
 
     fn read_ax_element(element: AXUIElementRef) -> UIElement {
+        let native_role =
+            get_ax_string_attr(element, "AXRole").unwrap_or_else(|| "unknown".to_string());
         UIElement {
-            role: get_ax_string_attr(element, "AXRole").unwrap_or_else(|| "unknown".to_string()),
+            role: native_role.clone(),
+            native_role: Some(native_role),
+            window_id: None,
             title: get_ax_string_attr(element, "AXTitle"),
             value: get_ax_string_attr(element, "AXValue"),
             description: get_ax_string_attr(element, "AXDescription"),
+            enabled: get_ax_bool_attr(element, "AXEnabled"),
+            focused: get_ax_bool_attr(element, "AXFocused"),
             bounds: get_ax_bounds(element),
             children: Vec::new(),
             actions: get_ax_actions(element),
@@ -583,6 +660,10 @@ mod platform {
             Error::PermissionDenied(format!(
                 "{operation} failed because the Accessibility API is disabled"
             ))
+        } else if code == AX_ERROR_INVALID_UI_ELEMENT {
+            Error::TargetStale(format!(
+                "{operation} failed because the native element is no longer valid"
+            ))
         } else {
             Error::AccessibilityFailed(format!("{operation} failed with AX error {code}"))
         }
@@ -645,10 +726,76 @@ mod platform {
                 0,
                 options.depth,
                 &mut state,
-                &mut |element| read_ax_element(element.0),
-                &mut |element| get_ax_children(element.0),
+                &mut |element| Ok(read_ax_element(element.0)),
+                // Preserve observation's tolerant behavior; only scoped targets
+                // require complete, error-propagating child reads.
+                &mut |element, _| Ok(get_ax_children(element.0)),
             )
-        })?;
+        })??;
+        Ok((tree, state.truncated))
+    }
+
+    #[allow(dead_code)]
+    fn build_scoped_tree(
+        element: &RetainedAXUIElement,
+        depth: u32,
+        max_depth: u32,
+        state: &mut TraversalState,
+        window_id: &str,
+    ) -> Result<UIElement> {
+        debug_assert!(state.element_count < state.max_elements);
+        let mut result = read_ax_element(element.0);
+        if result.native_role.as_deref() == Some("unknown") {
+            return Err(Error::TargetStale(
+                "Could not read the native role of an AX element".into(),
+            ));
+        }
+        result.window_id = Some(window_id.into());
+        result.children.clear();
+        state.element_count += 1;
+
+        // Chrome nests its WebArea below anonymous layout-only AXGroups. They
+        // remain observable and consume the raw element budget, but add no
+        // semantic level to the bounded target resolver.
+        let transparent = result.native_role.as_deref() == Some("AXGroup")
+            && result.title.as_deref().is_none_or(str::is_empty)
+            && result.value.as_deref().is_none_or(str::is_empty)
+            && result.description.as_deref().is_none_or(str::is_empty)
+            && result.actions.as_ref().is_none_or(Vec::is_empty);
+        let children = try_get_ax_children(element.0, true)?;
+        if depth >= max_depth && !transparent {
+            state.truncated |= !children.is_empty();
+            return Ok(result);
+        }
+        let child_depth = depth + u32::from(!transparent);
+        for child in children {
+            if state.element_count >= state.max_elements {
+                state.truncated = true;
+                break;
+            }
+            result.children.push(build_scoped_tree(
+                &child,
+                child_depth,
+                max_depth,
+                state,
+                window_id,
+            )?);
+        }
+        Ok(result)
+    }
+
+    pub fn get_ui_tree_for_target(
+        window_id: &str,
+        options: UITreeOptions,
+    ) -> Result<(UIElement, bool)> {
+        check_permission()?;
+        let target = crate::window::WindowTarget::new(Some(window_id.into()), None)?;
+        let mut state = TraversalState::new(options.max_elements);
+        let tree = crate::window::with_ax_window(&target, |window| {
+            let root =
+                unsafe { RetainedAXUIElement(CFRetain(window as CFTypeRef) as AXUIElementRef) };
+            build_scoped_tree(&root, 0, options.depth, &mut state, window_id)
+        })??;
         Ok((tree, state.truncated))
     }
 
@@ -661,6 +808,18 @@ mod platform {
             assert!(matches!(
                 ax_error("Read focused window", AX_ERROR_API_DISABLED),
                 Error::PermissionDenied(_)
+            ));
+        }
+
+        #[test]
+        fn missing_children_are_distinct_from_invalid_elements() {
+            assert!(ax_children_are_missing(AX_ERROR_ATTRIBUTE_UNSUPPORTED));
+            assert!(ax_children_are_missing(AX_ERROR_NOT_IMPLEMENTED));
+            assert!(ax_children_are_missing(AX_ERROR_NO_VALUE));
+            assert!(!ax_children_are_missing(AX_ERROR_INVALID_UI_ELEMENT));
+            assert!(matches!(
+                ax_error("Read children", AX_ERROR_INVALID_UI_ELEMENT),
+                Error::TargetStale(_)
             ));
         }
 
@@ -753,6 +912,8 @@ mod platform {
 
         Ok(UIElement {
             role: "window".to_string(),
+            native_role: Some("window".to_string()),
+            window_id: Some(window_id.clone()),
             title: if window_name.is_empty() {
                 None
             } else {
@@ -760,6 +921,8 @@ mod platform {
             },
             value: None,
             description: None,
+            enabled: None,
+            focused: None,
             bounds: Some(Bounds {
                 x,
                 y,
@@ -776,6 +939,16 @@ mod platform {
             "bounded accessibility UI tree observation on Linux".into(),
         ))
     }
+
+    #[allow(dead_code)]
+    pub fn get_ui_tree_for_target(
+        _window_id: &str,
+        _options: UITreeOptions,
+    ) -> Result<(UIElement, bool)> {
+        Err(Error::PlatformNotSupported(
+            "semantic element targets on Linux require an AT-SPI backend".into(),
+        ))
+    }
 }
 
 // =============================================================================
@@ -785,7 +958,7 @@ mod platform {
 mod platform {
     use super::*;
 
-    use windows::core::VARIANT;
+    use windows::core::{Interface, VARIANT};
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Accessibility::*;
 
@@ -855,23 +1028,42 @@ mod platform {
         build_tree_win(&automation, &root, 0, depth)
     }
 
-    unsafe fn build_tree_win(
-        automation: &IUIAutomation,
-        element: &IUIAutomationElement,
-        current_depth: u32,
-        max_depth: Option<u32>,
-    ) -> Result<UIElement> {
+    fn native_control_type_name(control_type: UIA_CONTROLTYPE_ID) -> String {
+        let name = if control_type == UIA_ButtonControlTypeId {
+            "Button"
+        } else if control_type == UIA_EditControlTypeId {
+            "Edit"
+        } else if control_type == UIA_WindowControlTypeId {
+            "Window"
+        } else if control_type == UIA_TextControlTypeId {
+            "Text"
+        } else if control_type == UIA_DocumentControlTypeId {
+            "Document"
+        } else {
+            return format!("UIA_CONTROLTYPE_ID({})", control_type.0);
+        };
+        name.into()
+    }
+
+    unsafe fn read_win_element(element: &IUIAutomationElement, strict: bool) -> Result<UIElement> {
+        let native_role = match element.CurrentControlType() {
+            Ok(control_type) => native_control_type_name(control_type),
+            Err(error) if strict => {
+                return Err(Error::TargetStale(format!(
+                    "Could not read UIA control type: {error}"
+                )))
+            }
+            Err(_) => "unknown".into(),
+        };
         let role = element
             .CurrentLocalizedControlType()
             .map(|s| s.to_string())
             .unwrap_or_else(|_| "unknown".to_string());
-
         let title = element
             .CurrentName()
             .ok()
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
-
         let value = element
             .GetCurrentPropertyValue(UIA_ValueValuePropertyId)
             .ok()
@@ -883,20 +1075,42 @@ mod platform {
                     Some(s)
                 }
             });
-
         let description = element
             .CurrentHelpText()
             .ok()
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
-
         let bounds = element.CurrentBoundingRectangle().ok().map(|r| Bounds {
             x: r.left as f64,
             y: r.top as f64,
             width: (r.right - r.left) as f64,
             height: (r.bottom - r.top) as f64,
         });
+        Ok(UIElement {
+            role,
+            native_role: Some(native_role),
+            window_id: None,
+            title,
+            value,
+            description,
+            enabled: element.CurrentIsEnabled().ok().map(|value| value.as_bool()),
+            focused: element
+                .CurrentHasKeyboardFocus()
+                .ok()
+                .map(|value| value.as_bool()),
+            bounds,
+            children: Vec::new(),
+            actions: None,
+        })
+    }
 
+    unsafe fn build_tree_win(
+        automation: &IUIAutomation,
+        element: &IUIAutomationElement,
+        current_depth: u32,
+        max_depth: Option<u32>,
+    ) -> Result<UIElement> {
+        let mut result = read_win_element(element, false)?;
         let children = if max_depth.is_none_or(|d| current_depth < d) {
             let mut kids = Vec::new();
             if let Ok(condition) = automation.CreateTrueCondition() {
@@ -917,15 +1131,103 @@ mod platform {
         } else {
             Vec::new()
         };
+        result.children = children;
+        Ok(result)
+    }
 
-        Ok(UIElement {
-            role,
-            title,
-            value,
-            description,
-            bounds,
-            children,
-            actions: None,
+    fn uia_walk_error(error: windows::core::Error) -> Error {
+        let code = error.code().0 as u32;
+        if matches!(code, UIA_E_ELEMENTNOTAVAILABLE | UIA_E_ELEMENTNOTENABLED) {
+            Error::TargetStale(format!("UIA child element is no longer valid: {error}"))
+        } else {
+            Error::AccessibilityFailed(format!("UIA child traversal failed: {error}"))
+        }
+    }
+
+    unsafe fn next_uia_child(
+        walker: &IUIAutomationTreeWalker,
+        element: &IUIAutomationElement,
+        sibling: bool,
+    ) -> Result<Option<IUIAutomationElement>> {
+        let mut native = std::ptr::null_mut();
+        let result = if sibling {
+            (Interface::vtable(walker).GetNextSiblingElement)(
+                Interface::as_raw(walker),
+                Interface::as_raw(element),
+                &mut native,
+            )
+        } else {
+            (Interface::vtable(walker).GetFirstChildElement)(
+                Interface::as_raw(walker),
+                Interface::as_raw(element),
+                &mut native,
+            )
+        };
+        // UIA returns a null output pointer for a leaf, but transport and stale
+        // element failures must remain visible to the scoped resolver.
+        result.ok().map_err(uia_walk_error)?;
+        if native.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(IUIAutomationElement::from_raw(native)))
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn get_ui_tree_for_target(
+        window_id: &str,
+        options: UITreeOptions,
+    ) -> Result<(UIElement, bool)> {
+        crate::windows_dpi::with_dpi_awareness(|| unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED)
+                .ok()
+                .map_err(|error| Error::AccessibilityFailed(format!("COM init failed: {error}")))?;
+            let result = (|| {
+                let target = crate::window::WindowTarget::new(Some(window_id.into()), None)?;
+                let hwnd = crate::window::resolve_native_window(&target)?;
+                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+                    .map_err(|error| {
+                        Error::AccessibilityFailed(format!(
+                            "Failed to create IUIAutomation: {error}"
+                        ))
+                    })?;
+                let root = automation.ElementFromHandle(hwnd).map_err(|error| {
+                    Error::TargetStale(format!(
+                        "Could not resolve UIA root for window {window_id}: {error}"
+                    ))
+                })?;
+                let walker = automation
+                    .CreateTreeWalker(&automation.RawViewCondition().map_err(|error| {
+                        Error::AccessibilityFailed(format!("UIA raw view failed: {error}"))
+                    })?)
+                    .map_err(|error| {
+                        Error::AccessibilityFailed(format!("UIA tree walker failed: {error}"))
+                    })?;
+                let mut state = TraversalState::new(options.max_elements);
+                let tree = build_bounded_tree(
+                    &root,
+                    0,
+                    options.depth,
+                    &mut state,
+                    &mut |element| {
+                        let mut result = read_win_element(element, true)?;
+                        result.window_id = Some(window_id.into());
+                        Ok(result)
+                    },
+                    &mut |element, _| {
+                        let mut children = Vec::new();
+                        let mut child = next_uia_child(&walker, element, false)?;
+                        while let Some(native_child) = child {
+                            child = next_uia_child(&walker, &native_child, true)?;
+                            children.push(native_child);
+                        }
+                        Ok(children)
+                    },
+                )?;
+                Ok((tree, state.truncated))
+            })();
+            CoUninitialize();
+            result
         })
     }
 
@@ -950,6 +1252,16 @@ mod platform {
     pub fn get_ui_tree_observed(_options: UITreeOptions) -> Result<(UIElement, bool)> {
         Err(Error::PlatformNotSupported(
             "bounded accessibility UI tree observation".into(),
+        ))
+    }
+
+    #[allow(dead_code)]
+    pub fn get_ui_tree_for_target(
+        _window_id: &str,
+        _options: UITreeOptions,
+    ) -> Result<(UIElement, bool)> {
+        Err(Error::PlatformNotSupported(
+            "semantic element targets on this platform".into(),
         ))
     }
 }
@@ -991,17 +1303,24 @@ mod budget_tests {
             0,
             depth,
             &mut state,
-            &mut |node| UIElement {
-                role: node.role.into(),
-                title: None,
-                value: None,
-                description: None,
-                bounds: None,
-                children: Vec::new(),
-                actions: None,
+            &mut |node| {
+                Ok(UIElement {
+                    role: node.role.into(),
+                    native_role: Some(node.role.into()),
+                    window_id: None,
+                    title: None,
+                    value: None,
+                    description: None,
+                    enabled: None,
+                    focused: None,
+                    bounds: None,
+                    children: Vec::new(),
+                    actions: None,
+                })
             },
-            &mut |node| node.children.clone(),
-        );
+            &mut |node, _| Ok(node.children.clone()),
+        )
+        .unwrap();
         (tree, state.element_count, state.truncated)
     }
 

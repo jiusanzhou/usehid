@@ -6,6 +6,7 @@
 pub mod accessibility;
 pub mod agent;
 mod agent_wire;
+mod condition;
 mod engine;
 pub mod error;
 pub mod failsafe;
@@ -17,6 +18,8 @@ pub mod mouse;
 pub mod platform;
 pub mod screen;
 pub mod screenshot;
+pub mod session;
+mod target;
 pub mod template;
 pub mod tween;
 pub mod window;
@@ -38,6 +41,10 @@ pub use keyboard::{Key, Keyboard, Modifiers};
 pub use mouse::{Mouse, MouseButton};
 pub use screen::{displays, move_to, position, size, Position, ScreenSize};
 pub use screenshot::{capture, capture_region, screenshot, screenshot_region};
+pub use session::{
+    AgentSession, CancelJobOutcome, CancelJobStatus, EventCursor, JobId, JobSnapshot, JobStatus,
+    SessionConfig, SessionError, SessionEvent, SessionEventKind,
+};
 pub use template::{
     find_template, find_template_png, GrayImage, LogicalTemplateMatch, TemplateMatch,
 };

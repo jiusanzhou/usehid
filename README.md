@@ -32,6 +32,7 @@ agent.execute({"action": "key_press", "key": "enter"})
 - ✅ **Pure Validation** — Statically validate any Agent request without input, capture, enumeration, or sleeps
 - 🧭 **Runtime Capabilities & Preflight** — Discover backends, permissions, and current targets before acting
 - 👁️ **Scoped State Snapshots** — Observe displays, windows, cursor, bounded accessibility trees, and budgeted capture
+- 🎯 **Fresh Semantic Targets** — Unique, window-scoped element resolution for targeted click and click-focus-then-type
 - 🧾 **Reliable Actions** — Preconditions, submission/verification/cleanup receipts, cooperative cancellation, and busy protection
 - 🖥️ **Multi-display Geometry** — Opaque display IDs, negative origins, DPI-aware capture metadata
 - 🪟 **Window Management** — List, focus, minimize, maximize, move, resize, and close native windows
@@ -103,7 +104,48 @@ acted = agent.execute({
 cancelled = agent.execute({"action": "cancel", "action_id": "move-fixture-1"})
 ```
 
-Snapshots are independently queried, not an atomic view of the desktop. `state_version` is scoped to one `AgentHID` instance. Action receipts distinguish backend submission from target verification; `emitted` or `submitted` does not prove the application processed the input. Cancellation and the nonblocking mutation gate are process-local and cooperative. See [the Agent API specification](docs/AGENT_API_SPEC.md) for capture budgets, accessibility limits, verification, cleanup, and binding-specific cancellation boundaries.
+Snapshots are independently queried, not an atomic view of the desktop. `state_version` is scoped to one `AgentHID` instance. `click` and `type` accept a fresh, window-scoped semantic `target` as well as their existing coordinate and focused-input forms:
+
+```python
+agent.execute({
+    "action": "act",
+    "action_id": "semantic-fixture-1",
+    "request": {
+        "action": "click",
+        "target": {"window_id": "42", "role": "button", "name": "Run"},
+    },
+})
+agent.execute({
+    "action": "type",
+    "text": "fixture-typed",
+    "target": {"window_id": "42", "role": "text_field", "name": "Input"},
+})
+```
+
+A target requires a native `window_id` and at least one exact role/name/value/description/native-role selector. `click.target` is mutually exclusive with `x`/`y`. Every action resolves a unique element again; stale, duplicate, truncated, disabled, and off-display targets emit no input. Targeted typing moves absolutely, left-clicks to focus, then types — it does not clear or replace text. `double_click`, drag, scroll, and key-down do not accept targets. These actions require the independent `element_target` capability (macOS AX / Windows UIA); Linux is explicitly unsupported.
+
+Action receipts distinguish backend submission from target verification; `emitted` or `submitted` does not prove the application processed the input. Cancellation and the nonblocking mutation gate are process-local and cooperative. See [the Agent API specification](docs/AGENT_API_SPEC.md) for capture budgets, accessibility limits, verification, cleanup, and binding-specific cancellation boundaries.
+
+### Rust job session
+
+Rust callers can schedule the same JSON requests without adding an async runtime:
+
+```rust
+use std::time::Duration;
+use usehid::{AgentSession, EventCursor, JobStatus};
+
+let session = AgentSession::new();
+let job = session.submit(r#"{"action":"capabilities"}"#)?;
+let snapshot = session.wait_for(job, Some(Duration::from_secs(5)))?;
+if snapshot.status.is_terminal() && snapshot.status != JobStatus::Cancelled {
+    let receipt = session.result(job)?; // Preserves the original AgentResult.
+}
+let events = session.next_event(EventCursor(0), Some(Duration::ZERO))?;
+session.close()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Each session owns one `AgentHID` on a dedicated, joined worker. Jobs are FIFO, and accepted/started/terminal events have bounded replay and explicit TTL. `submit` means queued, not validated or submitted. `wait_for` timeout does not cancel; queued cancellation has no synthetic result, while running cancellation delegates to the active core `action_id`. `close` rejects new work, cancels queued jobs, waits for running cleanup, and joins the worker. Session workers still share the process-wide nonblocking mutation gate. FFI/Go, Python asyncio, Node async, and persistent CLI sessions are not implemented yet.
 
 ### Direct Functions (Python)
 
@@ -190,6 +232,7 @@ Template matching uses normalized grayscale NCC with optional bilinear scales, i
 | Action | Parameters | Returns | Description |
 |--------|------------|---------|-------------|
 | `validate` | `request` | `valid` | Parse and statically prepare a nested request without desktop side effects |
+| `wait_for` | bounded `condition`, timing?, `diagnostics`? | `diagnostics`? | Wait for composed window/element/image/cursor conditions |
 | `wait_for_window` | `id` or `title`, timing? | one-element `windows` | Wait for a unique native window |
 | `wait_for_element` | `role`?, `title`?, timing? | `elements` | Wait for any matching accessibility element |
 | `wait_for_image` | image matching parameters, timing? | image match fields | Recapture and match until the image appears |
@@ -200,9 +243,20 @@ result = agent.execute({"action": "validate", "request": {"action": "click", "x"
 
 # Read-only synchronous polling; default timeout=5000ms and poll=100ms.
 result = agent.execute({"action": "wait_for_window", "title": "Editor", "timeout_ms": 3000, "diagnostics": True})
+
+# Conditions support bounded all/any/not composition.
+result = agent.execute({
+    "action": "wait_for",
+    "condition": {"all": [
+        {"window": {"id": "42", "title": "Fixture"}},
+        {"element": {"target": {"window_id": "42", "role": "button", "name": "Run"}}},
+    ]},
+})
 ```
 
-Timeouts return `success:false` and `error:"timeout"`; backend, permission, and ambiguous-window errors return immediately. Wait diagnostics contain `attempts` and `elapsed_ms`. Validation shares normal execution's parsing and static checks but never creates devices, reads the desktop, captures images, or sleeps.
+Conditions use three-valued matching: duplicate matches can prove presence, but a truncated search cannot prove absence and `not` never turns indeterminate into success. Timeout waiting for a condition returns `error:"timeout"`; using the same condition as `act.verify.condition` returns `verification_failed` and preserves the submission receipt. Condition polling does not advance `state_version`. Scoped semantic element conditions require macOS Accessibility or Windows UIA; Linux currently reports the element resolver as unsupported.
+
+Standalone wait timeouts return `success:false` and `error:"timeout"`; backend, permission, and ambiguous-window errors return immediately. Wait diagnostics contain `attempts` and `elapsed_ms`. Validation shares normal execution's parsing and static checks but never creates devices, reads the desktop, captures images, or sleeps.
 
 ### Accessibility / UI Tree
 
@@ -409,19 +463,16 @@ cargo run -p usehid --example capture_evidence -- \
 
 See [the practical example guide](usehid-core/examples/README.md) for save/restore commands, display selection, failure semantics, and privacy boundaries.
 
-### Open Chrome and Browse (Agent Test)
+### Test-Owned Browser Loopback (Agent Test)
 
 ```bash
-cargo run --release -p usehid --example agent_browse
+USEHID_BROWSER_ACCEPTANCE=I_AUTHORIZE_ISOLATED_BROWSER_CHANGES \
+cargo run -p usehid --example agent_browse
 ```
 
-This example demonstrates an AI agent:
-1. Opening Spotlight with `Cmd+Space`
-2. Typing "Google Chrome" and pressing Enter
-3. Opening a new tab with `Cmd+T`
-4. Navigating to github.com
-5. Scrolling the page
-6. Performing a search
+This explicitly authorized example starts two separate Chrome/Chromium app windows with temporary profiles, never an existing user browser. It targets a loopback form, verifies the typed value and submitted output, independently confirms the HTTP POST, then proves that an intentionally wrong verifier returns `verification_failed` without erasing the emitted receipt.
+
+Set `USEHID_BROWSER_BINARY` to an installed Chrome/Chromium executable when automatic discovery cannot find one. This is an acceptance harness, not a production browser launcher; Linux only runs the explicit element-targeting-unsupported assertion without starting a browser. See [the test-owned acceptance guide](usehid-core/examples/README.md#test-owned-acceptance) for the ignored-test command and isolation boundaries.
 
 ### Basic Mouse Control
 
