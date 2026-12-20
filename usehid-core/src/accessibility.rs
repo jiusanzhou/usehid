@@ -736,6 +736,54 @@ mod platform {
     }
 
     #[allow(dead_code)]
+    fn build_scoped_tree(
+        element: &RetainedAXUIElement,
+        depth: u32,
+        max_depth: u32,
+        state: &mut TraversalState,
+        window_id: &str,
+    ) -> Result<UIElement> {
+        debug_assert!(state.element_count < state.max_elements);
+        let mut result = read_ax_element(element.0);
+        if result.native_role.as_deref() == Some("unknown") {
+            return Err(Error::TargetStale(
+                "Could not read the native role of an AX element".into(),
+            ));
+        }
+        result.window_id = Some(window_id.into());
+        result.children.clear();
+        state.element_count += 1;
+
+        // Chrome nests its WebArea below anonymous layout-only AXGroups. They
+        // remain observable and consume the raw element budget, but add no
+        // semantic level to the bounded target resolver.
+        let transparent = result.native_role.as_deref() == Some("AXGroup")
+            && result.title.as_deref().is_none_or(str::is_empty)
+            && result.value.as_deref().is_none_or(str::is_empty)
+            && result.description.as_deref().is_none_or(str::is_empty)
+            && result.actions.as_ref().is_none_or(Vec::is_empty);
+        let children = try_get_ax_children(element.0, true)?;
+        if depth >= max_depth && !transparent {
+            state.truncated |= !children.is_empty();
+            return Ok(result);
+        }
+        let child_depth = depth + u32::from(!transparent);
+        for child in children {
+            if state.element_count >= state.max_elements {
+                state.truncated = true;
+                break;
+            }
+            result.children.push(build_scoped_tree(
+                &child,
+                child_depth,
+                max_depth,
+                state,
+                window_id,
+            )?);
+        }
+        Ok(result)
+    }
+
     pub fn get_ui_tree_for_target(
         window_id: &str,
         options: UITreeOptions,
@@ -746,27 +794,7 @@ mod platform {
         let tree = crate::window::with_ax_window(&target, |window| {
             let root =
                 unsafe { RetainedAXUIElement(CFRetain(window as CFTypeRef) as AXUIElementRef) };
-            build_bounded_tree(
-                &root,
-                0,
-                options.depth,
-                &mut state,
-                &mut |element: &RetainedAXUIElement| {
-                    let mut result = read_ax_element(element.0);
-                    if result.native_role.as_deref() == Some("unknown") {
-                        return Err(Error::TargetStale(
-                            "Could not read the native role of an AX element".into(),
-                        ));
-                    }
-                    result.window_id = Some(window_id.into());
-                    Ok(result)
-                },
-                &mut |element, _| {
-                    // Raw AX leaves may omit AXChildren, but an invalid native
-                    // element must still reject a scoped mutation.
-                    try_get_ax_children(element.0, true)
-                },
-            )
+            build_scoped_tree(&root, 0, options.depth, &mut state, window_id)
         })??;
         Ok((tree, state.truncated))
     }

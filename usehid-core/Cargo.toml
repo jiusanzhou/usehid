@@ -54,6 +54,11 @@ name = "desktop_acceptance"
 path = "tests/desktop_acceptance.rs"
 required-features = ["desktop-acceptance"]
 
+[[test]]
+name = "browser_acceptance"
+path = "tests/browser_acceptance.rs"
+required-features = ["desktop-acceptance"]
+
 [[example]]
 name = "mouse"
 path = "examples/mouse.rs"

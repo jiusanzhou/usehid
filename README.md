@@ -126,6 +126,27 @@ A target requires a native `window_id` and at least one exact role/name/value/de
 
 Action receipts distinguish backend submission from target verification; `emitted` or `submitted` does not prove the application processed the input. Cancellation and the nonblocking mutation gate are process-local and cooperative. See [the Agent API specification](docs/AGENT_API_SPEC.md) for capture budgets, accessibility limits, verification, cleanup, and binding-specific cancellation boundaries.
 
+### Rust job session
+
+Rust callers can schedule the same JSON requests without adding an async runtime:
+
+```rust
+use std::time::Duration;
+use usehid::{AgentSession, EventCursor, JobStatus};
+
+let session = AgentSession::new();
+let job = session.submit(r#"{"action":"capabilities"}"#)?;
+let snapshot = session.wait_for(job, Some(Duration::from_secs(5)))?;
+if snapshot.status.is_terminal() && snapshot.status != JobStatus::Cancelled {
+    let receipt = session.result(job)?; // Preserves the original AgentResult.
+}
+let events = session.next_event(EventCursor(0), Some(Duration::ZERO))?;
+session.close()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Each session owns one `AgentHID` on a dedicated, joined worker. Jobs are FIFO, and accepted/started/terminal events have bounded replay and explicit TTL. `submit` means queued, not validated or submitted. `wait_for` timeout does not cancel; queued cancellation has no synthetic result, while running cancellation delegates to the active core `action_id`. `close` rejects new work, cancels queued jobs, waits for running cleanup, and joins the worker. Session workers still share the process-wide nonblocking mutation gate. FFI/Go, Python asyncio, Node async, and persistent CLI sessions are not implemented yet.
+
 ### Direct Functions (Python)
 
 ```python
@@ -442,19 +463,16 @@ cargo run -p usehid --example capture_evidence -- \
 
 See [the practical example guide](usehid-core/examples/README.md) for save/restore commands, display selection, failure semantics, and privacy boundaries.
 
-### Open Chrome and Browse (Agent Test)
+### Test-Owned Browser Loopback (Agent Test)
 
 ```bash
-cargo run --release -p usehid --example agent_browse
+USEHID_BROWSER_ACCEPTANCE=I_AUTHORIZE_ISOLATED_BROWSER_CHANGES \
+cargo run -p usehid --example agent_browse
 ```
 
-This example demonstrates an AI agent:
-1. Opening Spotlight with `Cmd+Space`
-2. Typing "Google Chrome" and pressing Enter
-3. Opening a new tab with `Cmd+T`
-4. Navigating to github.com
-5. Scrolling the page
-6. Performing a search
+This explicitly authorized example starts two separate Chrome/Chromium app windows with temporary profiles, never an existing user browser. It targets a loopback form, verifies the typed value and submitted output, independently confirms the HTTP POST, then proves that an intentionally wrong verifier returns `verification_failed` without erasing the emitted receipt.
+
+Set `USEHID_BROWSER_BINARY` to an installed Chrome/Chromium executable when automatic discovery cannot find one. This is an acceptance harness, not a production browser launcher; Linux only runs the explicit element-targeting-unsupported assertion without starting a browser. See [the test-owned acceptance guide](usehid-core/examples/README.md#test-owned-acceptance) for the ignored-test command and isolation boundaries.
 
 ### Basic Mouse Control
 

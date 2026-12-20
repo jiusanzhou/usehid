@@ -505,6 +505,12 @@ impl AgentHID {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn intercept_desktop_mutations_for_test(&mut self) {
+        self.test_runtime_ready = true;
+        self.test_absolute_mouse_moves = Some(Default::default());
+    }
+
     /// Signal a process-local active action without borrowing an AgentHID instance.
     pub fn cancel_action(action_id: &str) -> AgentResult {
         if let Err(error) = crate::engine::validate_action_id(action_id) {

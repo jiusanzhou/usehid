@@ -38,6 +38,8 @@ jobs:
     env:
       USEHID_DESKTOP_ACCEPTANCE: ${{ inputs.confirm }}
       USEHID_DESKTOP_FIXTURE_PYTHON: ${{ matrix.python }}
+      USEHID_BROWSER_ACCEPTANCE: I_AUTHORIZE_ISOLATED_BROWSER_CHANGES
+      USEHID_BROWSER_BINARY: ${{ vars.USEHID_BROWSER_BINARY }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,8 +51,10 @@ jobs:
         run: |
           xvfb-run -a cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_agent_workflow -- --ignored --exact --nocapture --test-threads=1
           xvfb-run -a cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_semantic_target_is_explicitly_unsupported -- --ignored --exact --nocapture --test-threads=1
+          xvfb-run -a cargo test -p usehid --features desktop-acceptance --test browser_acceptance test_browser_element_target_is_explicitly_unsupported -- --ignored --exact --nocapture --test-threads=1
       - name: Run only the ignored fixture workflows on interactive runners
         if: matrix.name != 'linux-xvfb'
         run: |
           cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_agent_workflow -- --ignored --exact --nocapture --test-threads=1
           cargo test -p usehid --features desktop-acceptance --test desktop_acceptance test_owned_fixture_semantic_targets -- --ignored --exact --nocapture --test-threads=1
+          cargo test -p usehid --features desktop-acceptance --test browser_acceptance test_owned_browser_semantic_submission -- --ignored --exact --nocapture --test-threads=1

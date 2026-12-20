@@ -13,7 +13,7 @@ Cross-platform virtual HID device library for AI agents. Control mouse, keyboard
 - 🎮 **Virtual Gamepad** - Joysticks, buttons, triggers
 - 🤖 **Agent API** - JSON-based interface for LLM tool-calling
 - 📸 **Desktop Awareness** - Multi-display capture metadata, windows, accessibility, and multi-scale image matching
-- ⏱️ **Reliable Automation** - Pure request validation and deterministic window/element/image waits
+- ⏱️ **Reliable Automation** - Pure request validation, deterministic condition waits, and bounded Rust job sessions
 - 🦀 **Pure Rust** - Safe, fast, no unsafe dependencies
 
 ## Platform Support
@@ -63,6 +63,24 @@ let result = agent.execute_json(r#"{"action":"wait_for_window","title":"Editor",
 The Agent v1 API also supports display enumeration and capture metadata, native window management, multi-scale/masked image matching, and `wait_for_element`/`wait_for_image`.
 
 The State + Action engine adds `capabilities`, runtime `preflight`, scoped `observe`, and `act` envelopes with preconditions, submission/verification/cleanup receipts, and cooperative `cancel`. Snapshots are not atomic across components, and revisions are scoped to each `AgentHID`. All mutations share a process-local nonblocking gate. Use `AgentHID::cancel_action("action-id")` from another thread or handle; it does not borrow the executing instance. Cancellation does not interrupt an OS call already in progress. See `docs/AGENT_API_SPEC.md` for the complete contract and safety boundaries.
+
+For process-local asynchronous scheduling without an async runtime, `AgentSession` queues the same raw Agent v1 JSON on a dedicated worker thread:
+
+```rust
+use std::time::Duration;
+use usehid::{AgentSession, EventCursor, JobStatus};
+
+let session = AgentSession::new();
+let id = session.submit(r#"{"action":"capabilities"}"#)?;
+if session.wait_for(id, Some(Duration::from_secs(5)))?.status == JobStatus::Succeeded {
+    let result = session.result(id)?; // The unmodified AgentResult.
+}
+let events = session.next_event(EventCursor(0), Some(Duration::ZERO))?;
+session.close()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Queue acceptance is not schema validation or desktop submission. The FIFO queue and accepted/started/terminal replay are bounded; expired jobs and cursors report explicit errors. `wait_for` timeout never cancels. Queued cancellation has no fabricated result; running cancellation delegates to the active core action ID. `close` rejects new submissions, cancels queued jobs, waits for running cleanup, drops `AgentHID`, and joins the worker—no detached desktop mutations. Different session workers still share the process mutation gate. This initial API is Rust-only; FFI/Go, Python asyncio, Node async, and a persistent CLI session are not yet exposed. See [the session contract](../../docs/AGENT_API_SPEC.md#rust-agentsession---有界任务事件与安全关闭).
 
 For practical applications, see [`examples/README.md`](examples/README.md): `workspace_layout` saves and restores selected window geometry, `rescue_windows` recovers explicitly selected off-screen windows, and `capture_evidence` writes a scoped PNG plus capture-metadata manifest. Window changes are dry-run by default and require `--execute`.
 
@@ -187,7 +205,8 @@ cargo run --example mouse
 # Keyboard typing
 cargo run --example keyboard
 
-# Agent browsing demo
+# Explicitly authorized isolated-browser loopback test
+USEHID_BROWSER_ACCEPTANCE=I_AUTHORIZE_ISOLATED_BROWSER_CHANGES \
 cargo run --example agent_browse
 
 # Auto-fill login form

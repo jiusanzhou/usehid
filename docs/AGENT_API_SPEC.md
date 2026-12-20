@@ -45,7 +45,7 @@
 
 ### 执行模型与兼容名
 
-当前 Rust、CLI 和 Python 入口为**同步阻塞**调用；每次调用返回后操作已完成或已失败，不支持异步任务句柄。动画、输入间隔和长按都会阻塞当前线程。
+`AgentHID`、CLI 和 Python 入口为**同步阻塞**调用；每次调用返回后操作已完成或已失败。动画、输入间隔和长按都会阻塞执行线程。Rust 另提供下文的 `AgentSession`，以进程内 job、事件和有界等待调度同一个 JSON 协议；这不是持久任务队列，也不表示 CLI、Go、Python 或 Node 已增加异步绑定。
 
 Desktop 的规范短名为 `move`、`move_to`、`click`、`double_click`、`scroll`、`drag`、`drag_to`。Agent v1 生命周期内保留对应旧名 `mouse_move`、`mouse_move_to`、`mouse_click`、`mouse_double_click`、`mouse_scroll`、`mouse_drag`、`mouse_drag_to`。`mouse_down`、`mouse_up`、`key_down`、`key_up` 等没有额外短名。
 
@@ -220,7 +220,48 @@ checks 按 schema、capabilities、target 的顺序返回，状态为 `passed|fa
 
 `cancel.status` 为 `signalled|already_signalled|not_active`。取消仅对当前进程内活动 act 生效，是协作式 checkpoint 语义：不杀线程，不强制中断 OS 调用，不 retroactively 修改已完成 receipt，未注册 ID 也不会保留给未来动作。独立 CLI 进程之间不能互相取消。
 
-所有 legacy 和 act mutation 共用进程内 nonblocking gate；第二个 mutation 返回 `busy`，read-only 和 cancel 不等待 gate。不同进程不共享 gate 或 registry。Rust 同实例仍受 `&mut` 限制；Python core 执行期间释放 GIL，可由另一线程/句柄取消；Go 可由另一 goroutine 取消；C ABI v1 在同一句柄 mutex 内为严格 cancel 请求提供锁前 fast path，导出符号和 opaque layout 不变。Node `executeJson` 仍同步阻塞 event loop，取消需要 worker thread/第二句柄；本轮没有新增 async API。
+所有 legacy 和 act mutation 共用进程内 nonblocking gate；第二个 mutation 返回 `busy`，read-only 和 cancel 不等待 gate。不同进程不共享 gate 或 registry。Rust 同实例仍受 `&mut` 限制；Python core 执行期间释放 GIL，可由另一线程/句柄取消；Go 可由另一 goroutine 取消；C ABI v1 在同一句柄 mutex 内为严格 cancel 请求提供锁前 fast path，导出符号和 opaque layout 不变。Node `executeJson` 仍同步阻塞 event loop，取消需要 worker thread/第二句柄。Rust `AgentSession` 不改变这些既有 wire 和绑定契约。
+
+### Rust AgentSession - 有界任务、事件与安全关闭
+
+`usehid::AgentSession` 在创建时启动专用线程，并在该线程创建、使用及 drop 唯一 `AgentHID`。请求仍使用 `execute_json` 的原始 JSON 字符串；不新增 wire action，也不改变 `fixtures/agent/v1/contract.json`。`submit` 只负责调度，不提前校验 schema，不表示 input 已提交；排队中、运行中和最终状态由 session 自己的 `JobStatus` 表示，不与 HID `submission.status` 混用。
+
+```rust
+use std::time::Duration;
+use usehid::{AgentSession, EventCursor, JobStatus};
+
+let session = AgentSession::new();
+let id = session.submit(r#"{"action":"capabilities"}"#)?;
+assert_eq!(session.wait_for(id, Some(Duration::from_secs(5)))?.status,
+           JobStatus::Succeeded);
+let result = session.result(id)?;
+assert_eq!(result.success, true);
+
+// Replays accepted/started/terminal; use each event's sequence as next cursor.
+let events = session.next_event(EventCursor(0), Some(Duration::ZERO))?;
+session.close()?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+控制接口：
+
+| 接口 | 语义 |
+| --- | --- |
+| `submit(json)` | FIFO 入队并返回 `JobId(u64)`；closed、queue full 或 worker failed 明确报错。 |
+| `job_status(id)` | `queued/running/succeeded/failed/cancelled`；已移除或超过 TTL 返回 expired。 |
+| `wait_for(id, timeout)` | 等待最终状态；调用者超时返回当前 queued/running，**不取消任务**。 |
+| `result(id)` | 返回尚保留的原始 `AgentResult`，包括 submission/verification/cleanup receipt。pending 返回 `job_pending`，queued-cancelled 返回 `no_result`，被回收或 TTL 到期返回 `expired`。 |
+| `next_event(cursor, timeout)` | 返回 sequence 严格大于 cursor 的当前有界列表；没有事件时等待到 timeout，不阻塞执行线程。 |
+| `cancel_job(id)` | queued 由调度器原子取消；running 仅把带非空 `action_id` 的 act 委托给 core `cancel_action`，其他返回 `not_cancellable`。 |
+| `close()` | 拒绝新 submit、取消 queued、等待 running execution/cleanup 完成、drop `AgentHID` 并 join worker。可并发、可重复；不 detach 桌面 mutation worker。 |
+
+每个 job 依次产生 `accepted`；实际执行时产生 `started`；最后恰好一个 `terminal`。queued-cancelled 可以没有 `started`，其 terminal event 的 `result` 缺省，不伪造核心执行结果。已执行 job 的 terminal event 在结果保存和核心 cleanup 后发布，`SessionEvent.result` 内嵌完整 `AgentResult`，不 flatten 或丢失 receipt。`accepted`、`started`、`terminal` 对应的 job snapshot 保留事件发生时的状态，不会因后续状态变化而改写历史事件。
+
+默认 `SessionConfig` 为：最多 64 个 queued（不含 running）、128 个 terminal job、256 个事件，TTL 60 秒。容量和 TTL 必须非零；`max_retained_jobs/events` 与 `result_ttl` 同时约束结果和历史事件。事件 cursor 0 表示 session 起点；过旧或被逐出 replay window 的 cursor 返回 `expired`，未来 cursor 返回 `worker_failed`，不能伪装成空事件流。当前最新合法 cursor 在所有事件过期后仍可使用。先读取可重放的 terminal 事件，再处理 worker failure。
+
+取消 running job 时，`started` 可能早于核心 active action 注册，因此可能暂时得到 `not_cancellable`；不自动重试、不强制中断 OS 调用，也不声称已回滚已发生的输入。即使核心 action 取消成功，原始执行 receipt 仍可为 `cancelled`、`partial` 或其他最终状态。job wait timeout 与 action/job cancel 是不同操作。
+
+每个 session 的 worker 独立串行，但所有 session 仍共用进程级 nonblocking mutation gate，第二个 mutation 可返回 `busy`。worker panic 会把 running/queued 收口为 failed，保留可重放 terminal，再使控制面报告 `worker_failed`；`close` 仍负责 join。当前仅 Rust core 提供此接口；FFI/Go、Python asyncio、Node async 与持久 CLI session 尚未实现。
 
 ---
 
@@ -281,7 +322,7 @@ checks 按 schema、capabilities、target 的顺序返回，状态为 `passed|fa
 {"window_id":"42","role":"button","name":"Run","depth":8,"max_elements":256}
 ```
 
-canonical `role` 为 `button`、`text_field`、`window`；也可使用平台原始 `native_role`。`name`、`value`、`description` 精确且 case-sensitive 匹配，所有 selector 按 AND 组合。depth 为 1–8，max_elements 为 1–1000。
+canonical `role` 为 `button`、`text_field`、`window`；也可使用平台原始 `native_role`。`name`、`value`、`description` 精确且 case-sensitive 匹配，所有 selector 按 AND 组合。depth 为 1–8，max_elements 为 1–1000。macOS scoped resolver 中，Chrome 匿名、无值、无描述的布局 `AXGroup` 不增加语义 depth，但其 native 节点仍计入 max_elements；有名称或其他语义的节点保持原深度，普通 observe 树不变。
 
 每次 mutation 都重新获取窗口子树和显示器并解析唯一 actionable 元素，**不缓存旧坐标、AX/UIA handle 或树路径**。多个匹配返回 `invalid_params`（消息包含 `target_ambiguous`），截断树无法证明 mutation uniqueness 时也拒绝执行；不存在、disabled、off-display、stale 同样不发送输入、不推进 revision。解析成功只表示在当前 bounds 内得到 action point，不保证无遮挡。
 
@@ -665,7 +706,7 @@ Desktop 以屏幕中心为轴，在 25% 与 75% 屏幕宽度/高度之间执行�
 }
 ```
 
-Condition 叶节点为 `window`、`element`、`image`、`cursor`，组合器为 `all`、`any`、`not`。组合器子节点不能为空；根节点计为 depth 1，最大 depth 4、总节点数 16。所有 DTO 拒绝未知字段。
+Condition 叶节点为 `window`、`element`、`image`、`cursor`，组合器为 `all`、`any`、`not`。组合器子节点不能为空；根节点计为 depth 1，最大 depth 4、总节点数 16。所有 DTO 拒绝未知字段。页面导航等导致的瞬态 `target_stale` 记为 indeterminate，下一次轮询从 native window 重新解析；它不能被 `exists:false` 或 `not` 当成已确认 absence。权限和能力错误仍立即返回，mutation 前的 stale 不会重试或发送输入。
 
 - `window` 必须提供 native `id`，匹配 exact title/app/bounds；`exists` 默认 true，为 false 时不能再提供属性。
 - `element.target` 必须包含 `window_id`，并至少包含一个语义 selector：`role`、`native_role`、精确且 case-sensitive 的 `name/value/description`；`depth` 为 1–8，`max_elements` 为 1–1000。本条件只判断存在性，不点击元素。多个匹配可直接证明 presence，但不能证明 absence；无匹配且遍历被截断属于 indeterminate，不能被 `exists:false` 或 `not` 转换为确定真值。Linux 首版没有 AT-SPI scoped element resolver，执行该叶节点会立即返回 `unsupported_platform`。
@@ -747,4 +788,5 @@ Android 专用的 `back`、`home`、`recents`、`dump_ui`、`find_and_click` 不
 - v1.1 (2026-12-17): 增加无副作用 `validate`、同步 `wait_for_window`/`wait_for_image`/`wait_for_element`、稳定 `timeout` 错误码和 attempts/elapsed diagnostics；C ABI 保持版本 1。
 - v1.1 (2026-12-17): 增加 State + Action 引擎控制动作 `capabilities`、`preflight`、`observe`、`act`、`cancel`，以及 scoped snapshot、session revision、preconditions、submission/verification/cleanup receipt 和进程内协作取消；旧动作、同步绑定与 C ABI v1 保持兼容。
 - v1.1 (2026-12-20): 增加有界、可组合的 `wait_for.condition` 和互斥的 `act.verify.condition`，共享旧等待的 polling scheduler；旧 window verification 与旧 wait 行为保持兼容，C ABI 保持版本 1。
+- v1.1 (2026-12-20): 增加 Rust `AgentSession` 专用 worker、FIFO job、bounded replay/TTL、取消与安全关闭；原始 Agent v1 JSON、同步 API、共享 contract fixture 和 C ABI 保持兼容，尚未暴露其他语言异步绑定。
 - v1.1 (2026-12-20): Desktop click/type 增加 fresh window-scoped semantic target 和独立 `element_target` capability；targeted type 使用 click-focus-then-type，旧坐标动作与公共 Rust `AgentAction` 保持兼容。

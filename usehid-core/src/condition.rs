@@ -256,7 +256,13 @@ impl Condition {
                 Ok(existence(found, expected.exists))
             }
             Self::Element(expected) => {
-                let search = provider.element(&expected.target)?;
+                let search = match provider.element(&expected.target) {
+                    // Renderer navigation can invalidate the previous AX/UIA
+                    // subtree. The next poll re-resolves from the native window;
+                    // indeterminate must not make `exists:false` or `not` true.
+                    Err(Error::TargetStale(_)) => return Ok(ConditionMatch::Indeterminate),
+                    other => other?,
+                };
                 Ok(if !search.matches.is_empty() {
                     existence(true, expected.exists)
                 } else if search.truncated {
@@ -660,6 +666,31 @@ mod tests {
         );
         assert!(matches!(result, Err(Error::PermissionDenied(_))));
         assert_eq!(sleeps.get(), 0);
+    }
+
+    #[test]
+    fn condition_polling_reresolves_after_stale_element_without_negating_it() {
+        let condition = element_condition(false);
+        let outcome = poll_condition(
+            &condition,
+            WaitOptions {
+                timeout: Duration::from_millis(100),
+                poll_interval: Duration::from_millis(20),
+                diagnostics: false,
+            },
+            &mut FakeProvider {
+                elements: VecDeque::from([
+                    Err(Error::TargetStale("renderer navigating".into())),
+                    Ok(search(Vec::new(), false)),
+                ]),
+                ..FakeProvider::default()
+            },
+            || Duration::ZERO,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(outcome.value, Some(()));
+        assert_eq!(outcome.diagnostics.attempts, 2);
     }
 
     #[test]
