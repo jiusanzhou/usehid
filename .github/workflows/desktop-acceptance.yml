@@ -45,7 +45,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Provision isolated Linux display
         if: matrix.name == 'linux-xvfb'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk xvfb
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-tk xdotool xvfb
       - name: Run only the ignored fixture workflows on Linux
         if: matrix.name == 'linux-xvfb'
         run: |
