@@ -365,3 +365,28 @@ pub fn close_window(target: &WindowTarget) -> Result<()> {
     let button = attribute(window.window.0 as AXUIElementRef, "AXCloseButton")?;
     perform_action(button.0 as AXUIElementRef, "AXPress")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFNumberCreate(allocator: CFTypeRef, kind: isize, value: *const c_void) -> CFTypeRef;
+    }
+
+    #[test]
+    fn window_numbers_are_read_into_32_bit_storage() {
+        let expected = 123_456_i32;
+        let value = unsafe {
+            // kCFNumberSInt32Type is 3 and matches the 32-bit storage.
+            CFNumberCreate(
+                std::ptr::null(),
+                3,
+                &expected as *const i32 as *const c_void,
+            )
+        };
+        let value = OwnedCF::new(value).unwrap();
+        assert_eq!(number(value.0), Some(expected));
+    }
+}
